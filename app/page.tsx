@@ -1,5 +1,4 @@
 'use client';
-// @ts-nocheck
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
@@ -204,6 +203,7 @@ function createInitialState() {
 }
 
 export default function App() {
+  const [mounted, setMounted] = useState(false);
   const [asset, setAsset] = useState('BTC/USD');
   const [timeframe, setTimeframe] = useState('15M');
   const [risk, setRisk] = useState('MID');
@@ -214,7 +214,7 @@ export default function App() {
   const [askPrice, setAskPrice] = useState(ASSETS['BTC/USD'].base);
   const [tickDir, setTickDir] = useState('up');
   const [wsStatus, setWsStatus] = useState('SIM');
-  const [candles, setCandles] = useState(() => generateCandles('BTC/USD'));
+  const [candles, setCandles] = useState([]);
   const [secondsLeft, setSecondsLeft] = useState(TF_SECONDS['15M']);
   const [signalValidLeft, setSignalValidLeft] = useState(Math.round(TF_SECONDS['15M'] * 0.65));
 
@@ -229,28 +229,32 @@ export default function App() {
   const [activeAlert, setActiveAlert] = useState(null);
   const [signalPopup, setSignalPopup] = useState(null);
 
-  const [state, setState] = useState(() => {
-    try {
-      const saved = localStorage.getItem('jat_signal_terminal_v3');
-      if (saved) return JSON.parse(saved);
-    } catch {
-      // ignore storage errors
-    }
-    return createInitialState();
-  });
+  const [state, setState] = useState(() => createInitialState());
 
   const prevPriceRef = useRef(price);
   const spec = ASSETS[asset];
 
   useEffect(() => {
+    setMounted(true);
+    try {
+      const saved = localStorage.getItem('jat_signal_terminal_v3');
+      if (saved) setState(JSON.parse(saved));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!mounted) return;
     try {
       localStorage.setItem('jat_signal_terminal_v3', JSON.stringify(state));
     } catch {
       // ignore storage errors
     }
-  }, [state]);
+  }, [state, mounted]);
 
   useEffect(() => {
+    if (!mounted) return;
     const initial = generateCandles(asset);
     setCandles(initial);
     const last = initial[initial.length - 1]?.close ?? spec.base;
@@ -258,7 +262,7 @@ export default function App() {
     setAskPrice(last);
     setBidPrice(Number((last - spec.spread).toFixed(spec.dec)));
     prevPriceRef.current = last;
-  }, [asset, spec.base, spec.dec, spec.spread]);
+  }, [asset, mounted, spec.base, spec.dec, spec.spread]);
 
   useEffect(() => {
     const tfSec = TF_SECONDS[timeframe];
@@ -390,6 +394,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (!mounted) return;
     const id = setInterval(() => {
       setSecondsLeft((prev) => (prev <= 1 ? TF_SECONDS[timeframe] : prev - 1));
       setSignalValidLeft((prev) => {
@@ -402,9 +407,10 @@ export default function App() {
     }, 1000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeframe, asset, risk, price]);
+  }, [mounted, timeframe, asset, risk, price]);
 
   useEffect(() => {
+    if (!mounted) return;
     let ws = null;
     let simInterval = null;
 
@@ -470,7 +476,7 @@ export default function App() {
       if (simInterval) clearInterval(simInterval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [asset, spec.dec, spec.spread, spec.spikeThreshold, spec.step]);
+  }, [mounted, asset, spec.dec, spec.spread, spec.spikeThreshold, spec.step]);
 
   const currentAssetStats = state.assets[asset] || {
     iterations: spec.baseIterations,
@@ -543,6 +549,14 @@ export default function App() {
   }, [candles, showBB, matrix.smartSL, matrix.tp1]);
 
   const yPos = (val) => 18 + (1 - (val - chartMinMax.min) / chartMinMax.span) * 164;
+
+  if (!mounted) {
+    return (
+      <div className="min-h-screen bg-[#03060C] flex items-center justify-center text-[#00E5A0] font-mono text-xs">
+        Loading J.A.T // Signal Terminal...
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#03060C] text-slate-100 flex justify-center">
@@ -655,7 +669,7 @@ export default function App() {
                 <TrendingDown className="w-3 h-3" />
               </div>
               <div className={tickDir === 'down' ? 'text-[#FF4D6D]' : 'text-rose-300'}>
-                <LiveBidPrice value={bidPrice} decimals={spec.dec} quote="USD" />
+                <LiveBidPrice value={bidPrice} decimals={spec.dec} />
               </div>
             </div>
             <div className={`p-3 transition-colors ${tickDir === 'up' ? 'bg-[#00E5A0]/15' : ''}`}>
@@ -664,7 +678,7 @@ export default function App() {
                 <TrendingUp className="w-3 h-3" />
               </div>
               <div className={tickDir === 'up' ? 'text-[#00E5A0]' : 'text-emerald-300'}>
-                <LiveBidPrice value={askPrice} decimals={spec.dec} quote="USD" />
+                <LiveBidPrice value={askPrice} decimals={spec.dec} />
               </div>
             </div>
           </div>
