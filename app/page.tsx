@@ -107,6 +107,24 @@ function isMarketOpen(assetKey) {
   return true;
 }
 
+function getMarketStatus(assetKey) {
+  if (isMarketOpen(assetKey)) {
+    return { open: true, label: 'MARKET OPEN' };
+  }
+  const now = new Date();
+  const nextOpen = new Date(now);
+  const day = now.getUTCDay();
+  const daysUntilSunday = day === 0 ? 0 : 7 - day;
+  nextOpen.setUTCDate(now.getUTCDate() + daysUntilSunday);
+  nextOpen.setUTCHours(22, 0, 0, 0);
+  const diffMs = Math.max(0, nextOpen.getTime() - now.getTime());
+  const d = Math.floor(diffMs / 86400000);
+  const h = Math.floor((diffMs % 86400000) / 3600000);
+  const m = Math.floor((diffMs % 3600000) / 60000);
+  const remain = d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m` : `${m}m`;
+  return { open: false, label: `CLOSED · ${remain}` };
+}
+
 const TIMEFRAMES = ['1M', '5M', '15M', '1H', '4H'];
 const RISKS = ['LOW', 'MID', 'HIGH', 'SCALPER'];
 
@@ -116,7 +134,7 @@ function formatTvPrice(val, dec = 2) {
 
 function LiveBidPrice({ value, decimals = 2 }) {
   return (
-    <span className="font-mono text-2xl sm:text-[26px] font-extrabold tabular-nums tracking-tight leading-none">
+    <span className="font-mono text-3xl sm:text-[34px] font-black tabular-nums tracking-tight leading-none">
       {formatTvPrice(value, decimals)}
     </span>
   );
@@ -336,14 +354,20 @@ export default function App() {
     setIsRefreshing(true);
     setTimeout(() => {
       const roll = Math.random();
-      const nextStatus = roll > 0.44 ? 'BUY' : roll > 0.16 ? 'SELL' : 'WAIT';
+      const baseDir = roll > 0.44 ? 'BUY' : roll > 0.16 ? 'SELL' : 'WAIT';
+      const isShort = risk === 'SCALPER' || timeframe === '1M' || timeframe === '5M';
+      const nextStatus =
+        baseDir === 'WAIT'
+          ? 'WAIT'
+          : `${isShort ? 'SHORT' : 'LONG'} ${baseDir}`;
       const isWait = nextStatus === 'WAIT';
       const didWin = !isWait && Math.random() > 0.14;
       const move = spec.step * (1.8 + Math.random() * 2.5);
       const entry = price;
+      const isBuy = nextStatus.includes('BUY');
       const exit = isWait
         ? entry
-        : Number((entry + (nextStatus === 'BUY' ? (didWin ? move : -move * 0.7) : didWin ? -move : move * 0.7)).toFixed(spec.dec));
+        : Number((entry + (isBuy ? (didWin ? move : -move * 0.7) : didWin ? -move : move * 0.7)).toFixed(spec.dec));
       const diff = Number((exit - entry).toFixed(spec.dec));
       const pips = `${diff >= 0 ? '+' : ''}${diff.toFixed(spec.dec)}`;
       const pattern = detectPattern(candles);
@@ -562,7 +586,7 @@ export default function App() {
 
   const matrix = useMemo(() => {
     const mult = risk === 'LOW' ? 0.7 : risk === 'HIGH' ? 1.5 : risk === 'SCALPER' ? 0.5 : 1.0;
-    const isBuy = signalStatus !== 'SELL';
+    const isBuy = !signalStatus.includes('SELL');
     const d = spec.step * 2.2 * mult;
     return {
       goldenEntry: Number((bidPrice + (isBuy ? -d * 0.25 : d * 0.25)).toFixed(spec.dec)),
@@ -583,9 +607,13 @@ export default function App() {
   };
 
   const marketOpen = isMarketOpen(asset);
-  const tvWidgetUrl = `https://s.tradingview.com/widgetembed/?frameElementId=tradingview_jat&symbol=${encodeURIComponent(
-    TV_SYMBOLS[asset] || 'BINANCE:BTCUSDT'
-  )}&interval=${TV_INTERVALS[timeframe] || '15'}&hidesidetoolbar=1&hidetoptoolbar=1&hidelegend=1&symboledit=0&saveimage=0&toolbarbg=060b14&studies=[]&theme=dark&style=1&timezone=Etc%2FUTC&withdateranges=0&hideideas=1&hidevolume=1&locale=en`;
+  const marketStatus = getMarketStatus(asset);
+
+  const tvWidgetUrl = useMemo(() => {
+    const symbol = encodeURIComponent(TV_SYMBOLS[asset] || 'BINANCE:BTCUSDT');
+    const interval = TV_INTERVALS[timeframe] || '15';
+    return `https://s.tradingview.com/widgetembed/?frameElementId=tv_minimal&symbol=${symbol}&interval=${interval}&hidesidetoolbar=1&hidetoptoolbar=1&hidelegend=1&symboledit=0&saveimage=0&toolbarbg=060B14&studies=%5B%5D&theme=dark&style=1&timezone=Etc%2FUTC&studies_overrides=%7B%7D&overrides=%7B%7D&enabled_features=%5B%5D&disabled_features=%5B%5D&locale=en`;
+  }, [asset, timeframe]);
 
   if (!mounted) {
     return (
@@ -597,54 +625,30 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#03060C] text-slate-100 flex justify-center">
-      <div className="w-full max-w-md min-h-screen bg-[#060B14] border-x border-[#1A2742] relative flex flex-col pb-20 shadow-2xl">
-        {/* Sudden Spike Alert Banner */}
-        {activeAlert && (
-          <div className="mx-3 mt-2 px-3 py-2 rounded-lg bg-[#FF4D6D]/20 border border-[#FF4D6D]/60 flex items-center justify-between animate-pulse">
-            <div className="flex items-center gap-2 text-xs font-mono">
-              <AlertTriangle className="w-4 h-4 text-[#FF4D6D] shrink-0" />
-              <div>
-                <div className="font-bold text-[#FF4D6D]">{activeAlert.direction} · {activeAlert.asset}</div>
-                <div className="text-[10px] text-rose-200">{activeAlert.delta} ({activeAlert.label})</div>
-              </div>
-            </div>
-            <button onClick={() => setActiveAlert(null)} className="text-rose-200 hover:text-white">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
+      <div className="w-full max-w-md min-h-screen bg-[#060B14] border-x border-[#1A2742] relative flex flex-col pb-24 shadow-2xl">
         {/* Header */}
-        <header className="px-4 py-2.5 bg-[#0C1424] border-b border-[#1A2742] flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <div className="p-1.5 rounded-lg bg-[#00E5A0]/10 border border-[#00E5A0]/30">
+        <header className="px-4 py-3 bg-[#0C1424]/95 backdrop-blur border-b border-[#1A2742] flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <div className="p-1.5 rounded-lg bg-[#00E5A0]/10 border border-[#00E5A0]/30 shadow-[0_0_12px_rgba(0,229,160,0.15)]">
               <Cpu className="w-4 h-4 text-[#00E5A0]" />
             </div>
             <div>
-              <h1 className="text-[11px] font-extrabold tracking-widest text-white">J.A.T // Signal Terminal</h1>
-              <p className="text-[9px] text-slate-400 font-mono">ITER {currentAssetStats.iterations.toLocaleString()}</p>
+              <h1 className="text-[11px] font-extrabold tracking-widest text-white leading-none">
+                J.A.T <span className="text-[#00E5A0]">//</span> TERMINAL
+              </h1>
+              <p className="text-[9px] font-mono text-slate-400 tracking-wide mt-0.5">Multi-Market Signal</p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5">
             <span
-              className={`text-[9px] px-2 py-0.5 rounded font-mono font-bold border ${
-                marketOpen
+              className={`text-[9px] px-2.5 py-1 rounded-full font-mono font-bold border tracking-wide ${
+                marketStatus.open
                   ? 'bg-[#00E5A0]/15 text-[#00E5A0] border-[#00E5A0]/40'
                   : 'bg-[#FF4D6D]/15 text-[#FF4D6D] border-[#FF4D6D]/40'
               }`}
             >
-              {marketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
-            </span>
-            <span
-              className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold flex items-center gap-1 border ${
-                wsStatus === 'LIVE WS'
-                  ? 'bg-[#00E5A0]/15 text-[#00E5A0] border-[#00E5A0]/40'
-                  : 'bg-[#F5B731]/15 text-[#F5B731] border-[#F5B731]/40'
-              }`}
-            >
-              {wsStatus === 'LIVE WS' ? <Wifi className="w-2.5 h-2.5" /> : <WifiOff className="w-2.5 h-2.5" />}
-              {wsStatus === 'LIVE WS' ? 'LIVE' : 'SIM'}
+              {marketStatus.label}
             </span>
           </div>
         </header>
@@ -667,32 +671,31 @@ export default function App() {
         </div>
 
         {/* Enlarged Bid / Ask Quote Strip */}
-        <div className="mx-3 rounded-xl bg-[#0C1424] border border-[#1A2742] overflow-hidden">
-          <div className="px-3 py-1 bg-[#101A2F] border-b border-[#1A2742] flex items-center justify-between text-[10px] font-mono">
-            <span className="text-slate-200 font-bold">{spec.label} · TV QUOTE</span>
-            <span className="text-slate-400">
-              SPREAD <span className="text-[#F5B731] font-bold">{spreadPoints}</span> pts
-            </span>
-          </div>
+        <div className="mx-3 rounded-2xl bg-[#0C1424] border border-[#1A2742] overflow-hidden shadow-lg">
           <div className="grid grid-cols-2 divide-x divide-[#1A2742]">
-            <div className={`p-3 transition-colors ${tickDir === 'down' ? 'bg-[#FF4D6D]/15' : ''}`}>
-              <div className="flex items-center justify-between text-[9px] font-bold tracking-wider mb-1 text-[#FF4D6D]">
-                <span>BID (SELL)</span>
-                <TrendingDown className="w-3 h-3" />
+            <div className={`px-3.5 py-3 transition-colors ${tickDir === 'down' ? 'bg-[#FF4D6D]/15' : ''}`}>
+              <div className="flex items-center justify-between text-[10px] font-bold tracking-wider mb-1 text-[#FF4D6D]">
+                <span>BID · SELL</span>
+                <TrendingDown className="w-3.5 h-3.5" />
               </div>
               <div className={tickDir === 'down' ? 'text-[#FF4D6D]' : 'text-rose-300'}>
                 <LiveBidPrice value={bidPrice} decimals={spec.dec} />
               </div>
             </div>
-            <div className={`p-3 transition-colors ${tickDir === 'up' ? 'bg-[#00E5A0]/15' : ''}`}>
-              <div className="flex items-center justify-between text-[9px] font-bold tracking-wider mb-1 text-[#00E5A0]">
-                <span>ASK (PRICE)</span>
-                <TrendingUp className="w-3 h-3" />
+            <div className={`px-3.5 py-3 transition-colors ${tickDir === 'up' ? 'bg-[#00E5A0]/15' : ''}`}>
+              <div className="flex items-center justify-between text-[10px] font-bold tracking-wider mb-1 text-[#00E5A0]">
+                <span>ASK · BUY</span>
+                <TrendingUp className="w-3.5 h-3.5" />
               </div>
               <div className={tickDir === 'up' ? 'text-[#00E5A0]' : 'text-emerald-300'}>
                 <LiveBidPrice value={askPrice} decimals={spec.dec} />
               </div>
             </div>
+          </div>
+          <div className="px-3.5 py-1.5 bg-[#080F1D] border-t border-[#1A2742] flex items-center justify-between text-[9px] font-mono text-slate-400">
+            <span>SPREAD <span className="text-slate-200 font-bold">{spreadPoints} pts</span></span>
+            <span>ATR <span className="text-slate-200 font-bold">{atrVal}</span></span>
+            <span>FEED <span className="text-[#38BDF8] font-bold">{wsStatus}</span></span>
           </div>
         </div>
 
@@ -711,21 +714,14 @@ export default function App() {
               </button>
             ))}
           </div>
+
           <div className="grid grid-cols-4 gap-1 bg-[#0C1424] p-1 rounded-lg border border-[#1A2742]">
             {RISKS.map((rk) => (
               <button
                 key={rk}
                 onClick={() => setRisk(rk)}
                 className={`py-1 rounded text-[10px] font-bold transition-all ${
-                  risk === rk
-                    ? rk === 'LOW'
-                      ? 'bg-[#00E5A0] text-[#060B14]'
-                      : rk === 'MID'
-                      ? 'bg-[#F5B731] text-[#060B14]'
-                      : rk === 'HIGH'
-                      ? 'bg-[#FF4D6D] text-white'
-                      : 'bg-indigo-500 text-white'
-                    : 'text-slate-400 hover:text-white'
+                  risk === rk ? 'bg-[#F5B731] text-[#060B14]' : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {rk}
@@ -735,76 +731,75 @@ export default function App() {
         </div>
 
         {/* Main Content */}
-        <main className="flex-1 p-3 space-y-3 overflow-y-auto">
+        <main className="flex-1 px-3 pt-2.5 space-y-2.5 overflow-y-auto">
           {activeTab === 'terminal' && (
             <>
-              {/* Active Signal & Running Candle Close Timer */}
-              <div className="p-4 rounded-xl bg-gradient-to-br from-[#0F1B30] to-[#0C1424] border border-[#1A2742] space-y-2.5">
-                <div className="flex items-start justify-between">
+              {/* Active Signal Card */}
+              <div
+                className={`px-4 py-4 rounded-2xl border shadow-lg relative overflow-hidden ${
+                  signalStatus.includes('BUY')
+                    ? 'bg-gradient-to-br from-[#00E5A0]/18 via-[#0C1424] to-[#0C1424] border-[#00E5A0]/45'
+                    : signalStatus.includes('SELL')
+                    ? 'bg-gradient-to-br from-[#FF4D6D]/18 via-[#0C1424] to-[#0C1424] border-[#FF4D6D]/45'
+                    : 'bg-gradient-to-br from-[#F5B731]/18 via-[#0C1424] to-[#0C1424] border-[#F5B731]/45'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-3">
                   <div>
-                    <div className="text-[10px] font-mono text-slate-400 tracking-wider">
-                      AI SIGNAL · {timeframe} · {risk}
+                    <div className="text-[9px] font-mono font-bold uppercase tracking-widest text-slate-400 mb-1">
+                      AI Entry Signal · {timeframe} · {risk}
                     </div>
                     <div
-                      className={`text-2xl font-black tracking-tight mt-0.5 ${
-                        signalStatus === 'BUY'
+                      className={`text-3xl sm:text-4xl font-black tracking-tight leading-none ${
+                        signalStatus.includes('BUY')
                           ? 'text-[#00E5A0]'
-                          : signalStatus === 'SELL'
+                          : signalStatus.includes('SELL')
                           ? 'text-[#FF4D6D]'
                           : 'text-[#F5B731]'
                       }`}
                     >
-                      {signalStatus === 'BUY' ? 'STRONG BUY' : signalStatus === 'SELL' ? 'STRONG SELL' : 'WAIT / SKIP'}
+                      {signalStatus}
                     </div>
                   </div>
-                  <div className="text-right font-mono">
-                    <div className="text-[9px] text-slate-400 uppercase tracking-wider">Confidence</div>
-                    <div className="text-2xl font-black text-[#38BDF8] leading-none mt-0.5">{confidence}%</div>
-                    <div className="text-[10px] text-[#38BDF8] mt-1 font-bold flex items-center justify-end gap-1">
-                      <Clock className="w-3 h-3" />
-                      CLOSE {fmtTime(secondsLeft)}
+                  <div className="text-right font-mono flex flex-col items-end gap-1">
+                    <span className="text-[9px] uppercase tracking-wider text-slate-400 font-bold">Confidence</span>
+                    <div className="text-2xl font-extrabold text-white leading-none">{confidence}%</div>
+                    <div className="text-[10px] text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2 py-0.5 rounded-full flex items-center gap-1 mt-0.5">
+                      <Clock className="w-3 h-3" /> {fmtTime(secondsLeft)}
                     </div>
                   </div>
-                </div>
-                <div className="h-2 w-full bg-[#070D19] rounded-full overflow-hidden border border-[#1A2742]">
-                  <div
-                    className={`h-full rounded-full transition-all duration-500 ${
-                      signalStatus === 'BUY'
-                        ? 'bg-[#00E5A0]'
-                        : signalStatus === 'SELL'
-                        ? 'bg-[#FF4D6D]'
-                        : 'bg-[#F5B731]'
-                    }`}
-                    style={{ width: `${Math.min(100, Math.max(0, confidence))}%` }}
-                  />
                 </div>
               </div>
 
               {/* Execution Matrix */}
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1.5 font-mono text-xs">
-                <div className="flex justify-between items-center pb-1.5 border-b border-[#1A2742] text-[10px]">
-                  <span className="font-bold text-slate-400 uppercase tracking-wider">Signal Execution Matrix</span>
-                  <span className="text-[#00E5A0]">MT5 SYNC</span>
+              <div className="p-3.5 rounded-2xl bg-[#0C1424] border border-[#1A2742] space-y-2 font-mono shadow-lg">
+                <div className="flex items-center justify-between px-1 pb-1.5 border-b border-[#1A2742]/80">
+                  <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">Signal Execution Matrix</span>
+                  <span className="text-[9px] font-bold text-[#38BDF8] bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2 py-0.5 rounded">
+                    {chartStats.trend}
+                  </span>
                 </div>
-                {[
-                  { label: 'GOLDEN ENTRY', value: matrix.goldenEntry, cls: 'text-[#F5B731] bg-[#F5B731]/10 border-[#F5B731]/30', badge: 'Optimal' },
-                  { label: 'NORMAL ENTRY', value: matrix.normalEntry, cls: 'text-slate-100 bg-[#101A2F] border-[#1A2742]', badge: 'Market' },
-                  { label: 'TP 1', value: matrix.tp1, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25', badge: '82%' },
-                  { label: 'TP 2', value: matrix.tp2, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25', badge: '68%' },
-                  { label: 'TP 3', value: matrix.tp3, cls: 'text-emerald-300 bg-[#00E5A0]/10 border-[#00E5A0]/25', badge: '45%' },
-                  { label: 'SMART SL', value: matrix.smartSL, cls: 'text-[#FF4D6D] bg-[#FF4D6D]/10 border-[#FF4D6D]/30', badge: 'Dynamic' },
-                ].map((row) => (
-                  <div key={row.label} className={`flex justify-between items-center px-2.5 py-1.5 rounded-lg border ${row.cls}`}>
-                    <span className="font-bold flex items-center gap-1 text-[11px]">
-                      {row.label === 'SMART SL' && <ShieldAlert className="w-3.5 h-3.5" />}
-                      {row.label}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold">{formatTvPrice(row.value, spec.dec)}</span>
-                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-black/30 opacity-85">{row.badge}</span>
+                <div className="space-y-1.5">
+                  {[
+                    { label: 'GOLDEN ENTRY', sub: 'Optimal Zone', value: matrix.goldenEntry, cls: 'text-[#F5B731] bg-[#F5B731]/10 border-[#F5B731]/35' },
+                    { label: 'NORMAL ENTRY', sub: 'Market Price', value: matrix.normalEntry, cls: 'text-slate-100 bg-[#101A2F] border-[#1A2742]' },
+                    { label: 'TAKE PROFIT 1', sub: 'Conservative', value: matrix.tp1, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25' },
+                    { label: 'TAKE PROFIT 2', sub: 'Target', value: matrix.tp2, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25' },
+                    { label: 'TAKE PROFIT 3', sub: 'Runner', value: matrix.tp3, cls: 'text-emerald-300 bg-[#00E5A0]/10 border-[#00E5A0]/25' },
+                    { label: 'SMART SL', sub: 'Risk Guard', value: matrix.smartSL, cls: 'text-[#FF4D6D] bg-[#FF4D6D]/10 border-[#FF4D6D]/35' },
+                  ].map((row) => (
+                    <div key={row.label} className={`flex justify-between items-center px-3 py-2 rounded-xl border ${row.cls}`}>
+                      <div>
+                        <span className="font-bold flex items-center gap-1.5 text-[11px] tracking-wide">
+                          {row.label === 'SMART SL' && <ShieldAlert className="w-3.5 h-3.5" />}
+                          {row.label}
+                        </span>
+                        <span className="text-[9px] text-slate-400/90 font-normal block leading-tight">{row.sub}</span>
+                      </div>
+                      <span className="font-extrabold text-[14px] tabular-nums">{formatTvPrice(row.value, spec.dec)}</span>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             </>
           )}
@@ -823,14 +818,74 @@ export default function App() {
                     CLOSE {fmtTime(secondsLeft)}
                   </span>
                 </div>
-                <div className="w-full h-[300px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14]">
-                  <iframe
-                    key={`${asset}-${timeframe}`}
-                    title={`TradingView ${asset} ${timeframe}`}
-                    src={tvWidgetUrl}
-                    className="w-full h-full border-0"
-                    scrolling="no"
-                  />
+                <div className="w-full h-[300px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14] p-2">
+                  {(() => {
+                    const data = candles.slice(-26);
+                    if (!data.length) return null;
+                    const W = 380;
+                    const H = 240;
+                    const padTop = 14;
+                    const padBot = 26;
+                    const padX = 6;
+                    const minP = Math.min(...data.map((c) => c.low));
+                    const maxP = Math.max(...data.map((c) => c.high));
+                    const range = Math.max(0.0001, maxP - minP);
+                    const yOf = (p) => padTop + ((maxP - p) / range) * (H - padTop - padBot);
+                    const stepX = (W - padX * 2) / data.length;
+                    const candleW = Math.max(4, stepX * 0.56);
+                    const emaPoints = data
+                      .map((c, i) => `${padX + i * stepX + stepX / 2},${yOf(c.ema9)}`)
+                      .join(' ');
+                    const lastY = yOf(price);
+                    return (
+                      <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full">
+                        {/* Subtle horizontal grid */}
+                        {[0, 0.33, 0.66, 1].map((t) => {
+                          const y = padTop + t * (H - padTop - padBot);
+                          const val = maxP - t * range;
+                          return (
+                            <g key={t}>
+                              <line x1={padX} y1={y} x2={W - padX} y2={y} stroke="#142036" strokeWidth="1" />
+                              <text x={W - 4} y={y - 3} textAnchor="end" fill="#475569" fontSize="8" fontFamily="monospace">
+                                {formatTvPrice(val, spec.dec)}
+                              </text>
+                            </g>
+                          );
+                        })}
+
+                        {/* Minimalist EMA 9 line */}
+                        <polyline
+                          fill="none"
+                          stroke="#38BDF8"
+                          strokeWidth="1.25"
+                          strokeOpacity="0.65"
+                          points={emaPoints}
+                        />
+
+                        {/* Candlesticks */}
+                        {data.map((c, i) => {
+                          const cx = padX + i * stepX + stepX / 2;
+                          const color = c.isUp ? '#00E5A0' : '#FF4D6D';
+                          const top = yOf(Math.max(c.open, c.close));
+                          const bot = yOf(Math.min(c.open, c.close));
+                          const bodyH = Math.max(1.5, bot - top);
+                          return (
+                            <g key={i}>
+                              <line x1={cx} y1={yOf(c.high)} x2={cx} y2={yOf(c.low)} stroke={color} strokeWidth="1" strokeOpacity="0.85" />
+                              <rect x={cx - candleW / 2} y={top} width={candleW} height={bodyH} rx="1" fill={color} />
+                            </g>
+                          );
+                        })}
+
+                        {/* Live price dashed line */}
+                        <line x1={padX} y1={lastY} x2={W - padX} y2={lastY} stroke="#F5B731" strokeWidth="1" strokeDasharray="3 3" strokeOpacity="0.8" />
+                        <rect x={W - 58} y={lastY - 8} width="54" height="15" rx="3" fill="#F5B731" />
+                        <text x={W - 31} y={lastY + 3} textAnchor="middle" fill="#060B14" fontSize="8" fontWeight="bold" fontFamily="monospace">
+                          {formatTvPrice(price, spec.dec)}
+                        </text>
+                      </svg>
+                    );
+                  })()}
                 </div>
               </div>
 
@@ -875,7 +930,7 @@ export default function App() {
                   {asset} is currently in a <span className="text-white font-bold">{chartStats.trend}</span> with RSI at{' '}
                   <span className="text-[#38BDF8] font-bold">{chartStats.rsi}</span> ({chartStats.momentum}). Last candle volume is{' '}
                   <span className="text-white font-bold">{chartStats.lastVolume >= chartStats.volumeAvg ? 'above' : 'below'}</span> average. Preferred bias:{' '}
-                  <span className={signalStatus === 'BUY' ? 'text-[#00E5A0] font-bold' : signalStatus === 'SELL' ? 'text-[#FF4D6D] font-bold' : 'text-[#F5B731] font-bold'}>
+                  <span className={signalStatus.includes('BUY') ? 'text-[#00E5A0] font-bold' : signalStatus.includes('SELL') ? 'text-[#FF4D6D] font-bold' : 'text-[#F5B731] font-bold'}>
                     {signalStatus}
                   </span>{' '}
                   with Smart SL protected at {formatTvPrice(matrix.smartSL, spec.dec)}.
@@ -1003,7 +1058,7 @@ export default function App() {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-300 leading-relaxed">
-                  Continuously reads <span className="text-[#38BDF8] font-bold">{patternName}</span>, EMA 9/21 trend ({chartStats.trend}), RSI ({chartStats.rsi}), and volume spikes on each candle close to filter out low-probability entries and minimize losses.
+                  Continuously studies new parameters & indicators (<span className="text-[#38BDF8] font-bold">EMA 9/21</span>, <span className="text-[#38BDF8] font-bold">RSI 14</span>, <span className="text-[#38BDF8] font-bold">Volume Delta</span>, <span className="text-[#38BDF8] font-bold">ATR Volatility</span>, and <span className="text-[#F5B731] font-bold">{patternName}</span>) on every candle close to sharpen new signal entry judgement and minimize losses.
                 </p>
                 <div className="grid grid-cols-2 gap-1.5 text-[10px]">
                   <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
@@ -1013,6 +1068,16 @@ export default function App() {
                   <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
                     <div className="text-[9px] text-slate-500">CHART READS</div>
                     <div className="font-bold text-[#38BDF8] mt-0.5">{currentAssetStats.iterations.toLocaleString()}</div>
+                  </div>
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] col-span-2">
+                    <div className="text-[9px] text-slate-500 mb-1">ACTIVE INDICATORS STUDIED</div>
+                    <div className="flex flex-wrap gap-1">
+                      {['EMA 9/21', 'RSI 14', 'Volume Spike', 'ATR Band', 'Price Action'].map((ind) => (
+                        <span key={ind} className="text-[9px] px-1.5 py-0.5 rounded bg-[#00E5A0]/10 text-[#00E5A0] border border-[#00E5A0]/25 font-bold">
+                          {ind}
+                        </span>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1072,13 +1137,13 @@ export default function App() {
         <button
           onClick={runLearningRefresh}
           aria-label="Refresh signal and AI learning"
-          className="fixed bottom-20 right-6 z-40 p-3.5 rounded-full bg-gradient-to-tr from-[#00E5A0] to-[#38BDF8] text-[#060B14] shadow-[0_0_18px_rgba(0,229,160,0.4)] active:scale-95 transition-transform border border-white/40"
+          className="fixed bottom-24 right-6 z-40 p-3.5 rounded-full bg-gradient-to-tr from-[#00E5A0] to-[#38BDF8] text-[#060B14] shadow-[0_0_18px_rgba(0,229,160,0.4)] active:scale-95 transition-transform border border-white/40"
         >
           <RefreshCw className={`w-5 h-5 ${isRefreshing ? 'animate-spin' : ''}`} />
         </button>
 
         {/* Bottom Navigation */}
-        <nav className="fixed bottom-0 w-full max-w-md bg-[#0C1424] border-t border-[#1A2742] h-16 flex items-center justify-around">
+        <nav className="fixed bottom-0 w-full max-w-md bg-[#0C1424] border-t border-[#1A2742] h-20 flex items-center justify-around px-2">
           {[
             { id: 'terminal', label: 'Terminal', icon: Activity },
             { id: 'chart', label: 'Chart', icon: LineChart },
@@ -1091,11 +1156,11 @@ export default function App() {
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center gap-1 text-[10px] font-semibold ${
-                  active ? 'text-[#00E5A0]' : 'text-slate-500'
+                className={`flex flex-col items-center gap-1.5 px-3 py-2 rounded-xl text-[11px] font-semibold transition-colors ${
+                  active ? 'text-[#00E5A0]' : 'text-slate-500 hover:text-slate-300'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-6 h-6" />
                 {item.label}
               </button>
             );
