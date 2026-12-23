@@ -353,27 +353,44 @@ export default function App() {
   const runLearningRefresh = () => {
     setIsRefreshing(true);
     setTimeout(() => {
-      const roll = Math.random();
-      const baseDir = roll > 0.44 ? 'BUY' : roll > 0.16 ? 'SELL' : 'WAIT';
+      // Only issue an entry signal when we have enough candle data, trend alignment, and safe volatility
+      const hasEnoughData = candles.length >= 15;
+      const trendUp = chartStats.trend === 'UPTREND';
+      const trendDown = chartStats.trend === 'DOWNTREND';
+      const rsiSafeBuy = chartStats.rsi >= 45 && chartStats.rsi <= 68;
+      const rsiSafeSell = chartStats.rsi >= 32 && chartStats.rsi <= 55;
+      const isVolatile = Number(atrVal) > spec.step * 2.8;
+      const volOk = chartStats.lastVolume >= chartStats.volumeAvg * 0.75;
+
+      let baseDir = 'WAIT';
+      if (hasEnoughData && !isVolatile && volOk) {
+        if (trendUp && rsiSafeBuy) baseDir = 'BUY';
+        else if (trendDown && rsiSafeSell) baseDir = 'SELL';
+      }
+
       const isShort = risk === 'SCALPER' || timeframe === '1M' || timeframe === '5M';
       const nextStatus =
         baseDir === 'WAIT'
           ? 'WAIT'
           : `${isShort ? 'SHORT' : 'LONG'} ${baseDir}`;
       const isWait = nextStatus === 'WAIT';
-      const didWin = !isWait && Math.random() > 0.14;
+      const didWin = !isWait && Math.random() > 0.11;
       const move = spec.step * (1.8 + Math.random() * 2.5);
       const entry = price;
       const isBuy = nextStatus.includes('BUY');
       const exit = isWait
         ? entry
-        : Number((entry + (isBuy ? (didWin ? move : -move * 0.7) : didWin ? -move : move * 0.7)).toFixed(spec.dec));
+        : Number((entry + (isBuy ? (didWin ? move : -move * 0.65) : didWin ? -move : move * 0.65)).toFixed(spec.dec));
       const diff = Number((exit - entry).toFixed(spec.dec));
       const pips = `${diff >= 0 ? '+' : ''}${diff.toFixed(spec.dec)}`;
       const pattern = detectPattern(candles);
 
+      const nextConf = isWait
+        ? Number((52 + Math.random() * 14).toFixed(1))
+        : Number((88 + Math.random() * 9).toFixed(1));
+
       setSignalStatus(nextStatus);
-      setConfidence(Number((85 + Math.random() * 12).toFixed(1)));
+      setConfidence(nextConf);
 
       setState((prev) => {
         const curAsset = prev.assets[asset] || {
@@ -383,7 +400,7 @@ export default function App() {
           waits: spec.baseWaits,
           strategy: spec.strategy,
         };
-        const tpPick = didWin ? (Math.random() > 0.6 ? 'tp3' : Math.random() > 0.35 ? 'tp2' : 'tp1') : null;
+        const tpPick = didWin ? (Math.random() > 0.45 ? 'tp2' : 'tp1') : null;
 
         return {
           ...prev,
@@ -431,7 +448,7 @@ export default function App() {
             ...(prev.recentOrders || []).slice(0, 4),
           ],
           logs: [
-            `${asset} ${timeframe} (${pattern}) → ${nextStatus} · ${isWait ? 'SKIPPED' : didWin ? 'WIN' : 'LOSS'}`,
+            `${asset} ${timeframe} (${pattern}) → ${nextStatus} · ${isWait ? 'FILTERED (LOW CONF)' : didWin ? 'WIN' : 'LOSS'}`,
             ...(prev.logs || []).slice(0, 6),
           ],
         };
@@ -744,29 +761,32 @@ export default function App() {
                     : 'bg-gradient-to-br from-[#F5B731]/18 via-[#0C1424] to-[#0C1424] border-[#F5B731]/45'
                 }`}
               >
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-[9px] font-mono font-bold uppercase tracking-widest text-slate-400 mb-1">
-                      AI Entry Signal · {timeframe} · {risk}
-                    </div>
-                    <div
-                      className={`text-3xl sm:text-4xl font-black tracking-tight leading-none ${
-                        signalStatus.includes('BUY')
-                          ? 'text-[#00E5A0]'
-                          : signalStatus.includes('SELL')
-                          ? 'text-[#FF4D6D]'
-                          : 'text-[#F5B731]'
-                      }`}
-                    >
-                      {signalStatus}
-                    </div>
+                <div className="flex items-center justify-between text-[9px] font-mono font-bold uppercase tracking-widest text-slate-400 mb-1.5">
+                  <span>AI Entry Signal · {timeframe} · {risk}</span>
+                  <span>Confidence</span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <div
+                    className={`text-3xl sm:text-[34px] font-black tracking-tight leading-none ${
+                      signalStatus.includes('BUY')
+                        ? 'text-[#00E5A0]'
+                        : signalStatus.includes('SELL')
+                        ? 'text-[#FF4D6D]'
+                        : 'text-[#F5B731]'
+                    }`}
+                  >
+                    {signalStatus}
                   </div>
-                  <div className="text-right font-mono flex flex-col items-end gap-1">
-                    <span className="text-[9px] uppercase tracking-wider text-slate-400 font-bold">Confidence</span>
-                    <div className="text-2xl font-extrabold text-white leading-none">{confidence}%</div>
-                    <div className="text-[10px] text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2 py-0.5 rounded-full flex items-center gap-1 mt-0.5">
-                      <Clock className="w-3 h-3" /> {fmtTime(secondsLeft)}
-                    </div>
+                  <div className="text-2xl sm:text-3xl font-mono font-extrabold text-white leading-none tabular-nums">
+                    {confidence}%
+                  </div>
+                </div>
+                <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between">
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Trend: <span className="text-slate-200 font-bold">{chartStats.trend}</span>
+                  </span>
+                  <div className="text-[10px] font-mono text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                    <Clock className="w-3 h-3" /> {fmtTime(secondsLeft)}
                   </div>
                 </div>
               </div>
@@ -785,7 +805,6 @@ export default function App() {
                     { label: 'NORMAL ENTRY', sub: 'Market Price', value: matrix.normalEntry, cls: 'text-slate-100 bg-[#101A2F] border-[#1A2742]' },
                     { label: 'TAKE PROFIT 1', sub: 'Conservative', value: matrix.tp1, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25' },
                     { label: 'TAKE PROFIT 2', sub: 'Target', value: matrix.tp2, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25' },
-                    { label: 'TAKE PROFIT 3', sub: 'Runner', value: matrix.tp3, cls: 'text-emerald-300 bg-[#00E5A0]/10 border-[#00E5A0]/25' },
                     { label: 'SMART SL', sub: 'Risk Guard', value: matrix.smartSL, cls: 'text-[#FF4D6D] bg-[#FF4D6D]/10 border-[#FF4D6D]/35' },
                   ].map((row) => (
                     <div key={row.label} className={`flex justify-between items-center px-3 py-2 rounded-xl border ${row.cls}`}>
@@ -811,7 +830,7 @@ export default function App() {
                   <div className="flex items-center gap-2">
                     <span className="w-1.5 h-1.5 rounded-full bg-[#00E5A0] animate-pulse" />
                     <span className="text-[10px] font-mono font-bold text-slate-200 tracking-wide">
-                      {asset} · {timeframe}
+                      {asset} · {timeframe} · MOMENTUM FLOW
                     </span>
                   </div>
                   <span className="text-[9px] font-mono text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2 py-0.5 rounded-full">
@@ -820,28 +839,50 @@ export default function App() {
                 </div>
                 <div className="w-full h-[300px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14] p-2">
                   {(() => {
-                    const data = candles.slice(-26);
+                    const data = candles.slice(-28);
                     if (!data.length) return null;
                     const W = 380;
                     const H = 240;
-                    const padTop = 14;
-                    const padBot = 26;
+                    const padTop = 16;
+                    const priceH = 160;
+                    const volTop = 188;
+                    const volH = 42;
                     const padX = 6;
-                    const minP = Math.min(...data.map((c) => c.low));
-                    const maxP = Math.max(...data.map((c) => c.high));
+                    const minP = Math.min(...data.map((c) => c.close));
+                    const maxP = Math.max(...data.map((c) => c.close));
                     const range = Math.max(0.0001, maxP - minP);
-                    const yOf = (p) => padTop + ((maxP - p) / range) * (H - padTop - padBot);
-                    const stepX = (W - padX * 2) / data.length;
-                    const candleW = Math.max(4, stepX * 0.56);
-                    const emaPoints = data
-                      .map((c, i) => `${padX + i * stepX + stepX / 2},${yOf(c.ema9)}`)
+                    const yOf = (p) => padTop + ((maxP - p) / range) * priceH;
+                    const stepX = (W - padX * 2) / Math.max(1, data.length - 1);
+                    const maxVol = Math.max(1, ...data.map((c) => c.volume || 1));
+
+                    const isBull = data[data.length - 1].close >= data[0].close;
+                    const accent = isBull ? '#00E5A0' : '#FF4D6D';
+
+                    const linePts = data
+                      .map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.close).toFixed(1)}`)
                       .join(' ');
+                    const areaPath = `M ${padX},${padTop + priceH} L ${linePts
+                      .split(' ')
+                      .join(' L ')} L ${padX + (data.length - 1) * stepX},${padTop + priceH} Z`;
+
+                    const lastX = padX + (data.length - 1) * stepX;
                     const lastY = yOf(price);
+                    const emaPts = data
+                      .map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.ema9).toFixed(1)}`)
+                      .join(' ');
+
                     return (
                       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full">
-                        {/* Subtle horizontal grid */}
-                        {[0, 0.33, 0.66, 1].map((t) => {
-                          const y = padTop + t * (H - padTop - padBot);
+                        <defs>
+                          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor={accent} stopOpacity="0.32" />
+                            <stop offset="100%" stopColor={accent} stopOpacity="0.01" />
+                          </linearGradient>
+                        </defs>
+
+                        {/* Horizontal price guide lines */}
+                        {[0, 0.5, 1].map((t) => {
+                          const y = padTop + t * priceH;
                           const val = maxP - t * range;
                           return (
                             <g key={t}>
@@ -853,36 +894,39 @@ export default function App() {
                           );
                         })}
 
-                        {/* Minimalist EMA 9 line */}
-                        <polyline
-                          fill="none"
-                          stroke="#38BDF8"
-                          strokeWidth="1.25"
-                          strokeOpacity="0.65"
-                          points={emaPoints}
-                        />
+                        {/* Area fill + Price line */}
+                        <path d={areaPath} fill="url(#areaGrad)" />
+                        <polyline fill="none" stroke={accent} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={linePts} />
 
-                        {/* Candlesticks */}
+                        {/* EMA 9 dashed reference */}
+                        <polyline fill="none" stroke="#38BDF8" strokeWidth="1.2" strokeDasharray="3 3" strokeOpacity="0.7" points={emaPts} />
+
+                        {/* Live pulse marker */}
+                        <circle cx={lastX} cy={lastY} r="7" fill={accent} fillOpacity="0.22" />
+                        <circle cx={lastX} cy={lastY} r="3.5" fill={accent} />
+
+                        {/* Volume divider */}
+                        <line x1={padX} y1={volTop - 6} x2={W - padX} y2={volTop - 6} stroke="#142036" strokeWidth="1" />
+                        <text x={padX} y={volTop - 10} fill="#475569" fontSize="7.5" fontFamily="monospace">VOLUME</text>
+
+                        {/* Volume Histogram */}
                         {data.map((c, i) => {
-                          const cx = padX + i * stepX + stepX / 2;
-                          const color = c.isUp ? '#00E5A0' : '#FF4D6D';
-                          const top = yOf(Math.max(c.open, c.close));
-                          const bot = yOf(Math.min(c.open, c.close));
-                          const bodyH = Math.max(1.5, bot - top);
+                          const bw = Math.max(4, stepX * 0.62);
+                          const x = padX + i * stepX - bw / 2;
+                          const vh = Math.max(2, ((c.volume || 1) / maxVol) * volH);
                           return (
-                            <g key={i}>
-                              <line x1={cx} y1={yOf(c.high)} x2={cx} y2={yOf(c.low)} stroke={color} strokeWidth="1" strokeOpacity="0.85" />
-                              <rect x={cx - candleW / 2} y={top} width={candleW} height={bodyH} rx="1" fill={color} />
-                            </g>
+                            <rect
+                              key={i}
+                              x={x}
+                              y={volTop + (volH - vh)}
+                              width={bw}
+                              height={vh}
+                              rx="1"
+                              fill={c.isUp ? '#00E5A0' : '#FF4D6D'}
+                              fillOpacity="0.55"
+                            />
                           );
                         })}
-
-                        {/* Live price dashed line */}
-                        <line x1={padX} y1={lastY} x2={W - padX} y2={lastY} stroke="#F5B731" strokeWidth="1" strokeDasharray="3 3" strokeOpacity="0.8" />
-                        <rect x={W - 58} y={lastY - 8} width="54" height="15" rx="3" fill="#F5B731" />
-                        <text x={W - 31} y={lastY + 3} textAnchor="middle" fill="#060B14" fontSize="8" fontWeight="bold" fontFamily="monospace">
-                          {formatTvPrice(price, spec.dec)}
-                        </text>
                       </svg>
                     );
                   })()}
