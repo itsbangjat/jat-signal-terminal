@@ -807,7 +807,12 @@ export default function App() {
                     { label: 'TAKE PROFIT 2', sub: 'Target', value: matrix.tp2, cls: 'text-[#00E5A0] bg-[#00E5A0]/10 border-[#00E5A0]/25' },
                     { label: 'SMART SL', sub: 'Risk Guard', value: matrix.smartSL, cls: 'text-[#FF4D6D] bg-[#FF4D6D]/10 border-[#FF4D6D]/35' },
                   ].map((row) => (
-                    <div key={row.label} className={`flex justify-between items-center px-3 py-2 rounded-xl border ${row.cls}`}>
+                    <div
+                      key={row.label}
+                      className={`flex justify-between items-center px-3 py-2 rounded-xl border ${
+                        signalStatus === 'WAIT' ? 'opacity-45 text-slate-400 bg-[#0A1120] border-[#1A2742]' : row.cls
+                      }`}
+                    >
                       <div>
                         <span className="font-bold flex items-center gap-1.5 text-[11px] tracking-wide">
                           {row.label === 'SMART SL' && <ShieldAlert className="w-3.5 h-3.5" />}
@@ -815,7 +820,9 @@ export default function App() {
                         </span>
                         <span className="text-[9px] text-slate-400/90 font-normal block leading-tight">{row.sub}</span>
                       </div>
-                      <span className="font-extrabold text-[14px] tabular-nums">{formatTvPrice(row.value, spec.dec)}</span>
+                      <span className="font-extrabold text-[14px] tabular-nums">
+                        {signalStatus === 'WAIT' ? '—' : formatTvPrice(row.value, spec.dec)}
+                      </span>
                     </div>
                   ))}
                 </div>
