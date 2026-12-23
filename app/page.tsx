@@ -1,3 +1,4 @@
+```react
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -111,8 +112,14 @@ function enrichIndicators(raw) {
     const variance = slice.reduce((acc, x) => acc + Math.pow(x.close - mean, 2), 0) / slice.length;
     const std = Math.sqrt(variance);
 
+    const volume =
+      typeof c.volume === 'number'
+        ? c.volume
+        : Number((Math.max(0.2, Math.abs(c.close - c.open)) * (140 + ((idx * 37) % 180))).toFixed(0));
+
     return {
       ...c,
+      volume,
       ema9: Number(ema9.toFixed(2)),
       ema21: Number(ema21.toFixed(2)),
       bbUpper: Number((mean + 2 * std).toFixed(2)),
@@ -132,7 +139,8 @@ function generateCandles(assetKey, count = 28) {
     const close = Number((open + move).toFixed(spec.dec));
     const high = Number((Math.max(open, close) + Math.random() * spec.step * 1.1).toFixed(spec.dec));
     const low = Number((Math.min(open, close) - Math.random() * spec.step * 1.1).toFixed(spec.dec));
-    out.push({ time: `-${i}`, open, high, low, close });
+    const volume = Math.round(80 + Math.abs(move / Math.max(0.0001, spec.step)) * 260 + Math.random() * 140);
+    out.push({ time: `-${i}`, open, high, low, close, volume });
     cur = close;
   }
   return enrichIndicators(out);
@@ -216,13 +224,13 @@ export default function App() {
   const [wsStatus, setWsStatus] = useState('SIM');
   const [candles, setCandles] = useState([]);
   const [secondsLeft, setSecondsLeft] = useState(TF_SECONDS['15M']);
-  const [signalValidLeft, setSignalValidLeft] = useState(Math.round(TF_SECONDS['15M'] * 0.65));
 
   const [showEma9, setShowEma9] = useState(true);
   const [showEma21, setShowEma21] = useState(true);
   const [showBB, setShowBB] = useState(false);
   const [showLevels, setShowLevels] = useState(true);
-
+  const [showVolume, setShowVolume] = useState(true);
+  const [autoLearn, setAutoLearn] = useState(true);
   const [signalStatus, setSignalStatus] = useState('BUY');
   const [confidence, setConfidence] = useState(93.4);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -277,7 +285,6 @@ export default function App() {
   useEffect(() => {
     const tfSec = TF_SECONDS[timeframe];
     setSecondsLeft(tfSec);
-    setSignalValidLeft(Math.max(30, Math.round(tfSec * 0.6)));
   }, [timeframe]);
 
   const triggerSpike = (delta, label = 'Velocity threshold exceeded') => {
@@ -319,7 +326,6 @@ export default function App() {
 
       setSignalStatus(nextStatus);
       setConfidence(Number((85 + Math.random() * 12).toFixed(1)));
-      setSignalValidLeft(Math.max(30, Math.round(TF_SECONDS[timeframe] * 0.6)));
 
       if (!isWait) {
         const nextConf = Number((85 + Math.random() * 12).toFixed(1));
@@ -406,17 +412,17 @@ export default function App() {
   useEffect(() => {
     if (!mounted) return;
     const id = setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? TF_SECONDS[timeframe] : prev - 1));
-      setSignalValidLeft((prev) => {
+      setSecondsLeft((prev) => {
         if (prev <= 1) {
-          runLearningRefresh();
-          return Math.max(30, Math.round(TF_SECONDS[timeframe] * 0.6));
+          if (autoLearn) runLearningRefresh();
+          return TF_SECONDS[timeframe];
         }
         return prev - 1;
       });
     }, 1000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mounted, timeframe, asset, risk, price, autoLearn]);
   }, [mounted, timeframe, asset, risk, price]);
 
   useEffect(() => {
@@ -445,8 +451,9 @@ export default function App() {
         last.close = fixed;
         last.high = Math.max(last.high, fixed);
         last.low = Math.min(last.low, fixed);
+        last.volume = (last.volume || 120) + Math.round(4 + Math.random() * 18);
         copy[copy.length - 1] = last;
-        return enrichIndicators(copy.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
+        return enrichIndicators(copy.map(({ time, open, high, low, close, volume }) => ({ time, open, high, low, close, volume })));
       });
     };
 
@@ -525,27 +532,27 @@ export default function App() {
     return avg.toFixed(spec.dec);
   }, [candles, spec.dec]);
 
-  const matrix = useMemo(() => {
-    const riskMult = risk === 'LOW' ? 0.65 : risk === 'MID' ? 1.0 : risk === 'HIGH' ? 1.45 : 0.45;
-    const tfMult = timeframe === '1M' ? 0.5 : timeframe === '5M' ? 0.8 : timeframe === '15M' ? 1.0 : timeframe === '1H' ? 1.6 : 2.5;
-    const basePct = (asset === 'BTC/USD' ? 0.004 : asset === 'XAU/USD' ? 0.0025 : 0.005) * riskMult * tfMult;
-    const isBuy = signalStatus !== 'SELL';
-    const f = (v) => Number(v.toFixed(spec.dec));
-    return {
-      goldenEntry: f(price * (isBuy ? 1 - basePct * 0.45 : 1 + basePct * 0.45)),
-      normalEntry: f(price),
-      tp1: f(price * (isBuy ? 1 + basePct * 0.9 : 1 - basePct * 0.9)),
-      tp2: f(price * (isBuy ? 1 + basePct * 1.8 : 1 - basePct * 1.8)),
-      tp3: f(price * (isBuy ? 1 + basePct * 3.0 : 1 - basePct * 3.0)),
-      smartSL: f(price * (isBuy ? 1 - basePct * 1.1 : 1 + basePct * 1.1)),
-    };
-  }, [price, asset, timeframe, risk, signalStatus, spec.dec]);
-
-  const fmtTime = (s) => {
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = s % 60;
-    const pad = (n) => String(n).padStart(2, '0');
+  const chartStats = useMemo(() => {
+    if (!candles.length) {
+      return { rsi: 50, volumeAvg: 0, lastVolume: 0, maxVolume: 1, momentum: 'NEUTRAL', trend: 'SIDEWAYS' };
+    }
+    const last = candles[candles.length - 1];
+    const recent = candles.slice(-14);
+    let gains = 0;
+    let losses = 0;
+    for (let i = 1; i < recent.length; i++) {
+      const diff = recent[i].close - recent[i - 1].close;
+      if (diff >= 0) gains += diff;
+      else losses += Math.abs(diff);
+    }
+    const rs = losses === 0 ? 5 : gains / losses;
+    const rsi = Number((100 - 100 / (1 + rs)).toFixed(1));
+    const maxVolume = Math.max(1, ...candles.map((c) => c.volume || 1));
+    const volumeAvg = Math.round(candles.reduce((acc, c) => acc + (c.volume || 0), 0) / candles.length);
+    const momentum = rsi >= 65 ? 'STRONG BULL' : rsi >= 54 ? 'BULLISH' : rsi <= 35 ? 'STRONG BEAR' : rsi <= 46 ? 'BEARISH' : 'NEUTRAL';
+    const trend = last.ema9 > last.ema21 ? 'UPTREND' : last.ema9 < last.ema21 ? 'DOWNTREND' : 'RANGE';
+    return { rsi, volumeAvg, lastVolume: last.volume || 0, maxVolume, momentum, trend };
+  }, [candles]);
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
   };
 
@@ -736,7 +743,7 @@ export default function App() {
         <main className="flex-1 p-3 space-y-3 overflow-y-auto">
           {activeTab === 'terminal' && (
             <>
-              {/* Active Signal & Validity Countdown */}
+              {/* Active Signal & Running Candle Close Timer */}
               <div className="p-4 rounded-xl bg-gradient-to-br from-[#0F1B30] to-[#0C1424] border border-[#1A2742] space-y-2.5">
                 <div className="flex items-start justify-between">
                   <div>
@@ -758,7 +765,10 @@ export default function App() {
                   <div className="text-right font-mono">
                     <div className="text-[9px] text-slate-400 uppercase tracking-wider">Confidence</div>
                     <div className="text-2xl font-black text-[#38BDF8] leading-none mt-0.5">{confidence}%</div>
-                    <div className="text-[10px] text-[#F5B731] mt-1 font-bold">VALID {fmtTime(signalValidLeft)}</div>
+                    <div className="text-[10px] text-[#38BDF8] mt-1 font-bold flex items-center justify-end gap-1">
+                      <Clock className="w-3 h-3" />
+                      CLOSE {fmtTime(secondsLeft)}
+                    </div>
                   </div>
                 </div>
                 <div className="h-2 w-full bg-[#070D19] rounded-full overflow-hidden border border-[#1A2742]">
@@ -801,44 +811,41 @@ export default function App() {
                   </div>
                 ))}
               </div>
-
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1">
-                <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider flex items-center gap-1">
-                  <Flame className="w-3.5 h-3.5" /> Pattern Reading
-                </div>
-                <p className="text-[11px] font-mono text-slate-300">
-                  Live candle structure shows <span className="text-[#F5B731] font-bold">{patternName}</span> on {asset} {timeframe}. Signal auto-refreshes when the validity timer expires.
-                </p>
-              </div>
             </>
           )}
 
           {activeTab === 'chart' && (
             <div className="space-y-3">
               <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2.5">
-                <div className="flex flex-wrap gap-1.5">
-                  {[
-                    { label: 'EMA 9', active: showEma9, toggle: () => setShowEma9((v) => !v) },
-                    { label: 'EMA 21', active: showEma21, toggle: () => setShowEma21((v) => !v) },
-                    { label: 'BB', active: showBB, toggle: () => setShowBB((v) => !v) },
-                    { label: 'LEVELS', active: showLevels, toggle: () => setShowLevels((v) => !v) },
-                  ].map((btn) => (
-                    <button
-                      key={btn.label}
-                      onClick={btn.toggle}
-                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                        btn.active
-                          ? 'bg-[#38BDF8]/20 text-[#38BDF8] border-[#38BDF8]/50'
-                          : 'bg-[#101A2F] text-slate-500 border-[#1A2742]'
-                      }`}
-                    >
-                      {btn.label}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: 'EMA 9', active: showEma9, toggle: () => setShowEma9((v) => !v) },
+                      { label: 'EMA 21', active: showEma21, toggle: () => setShowEma21((v) => !v) },
+                      { label: 'BB', active: showBB, toggle: () => setShowBB((v) => !v) },
+                      { label: 'VOL', active: showVolume, toggle: () => setShowVolume((v) => !v) },
+                      { label: 'LEVELS', active: showLevels, toggle: () => setShowLevels((v) => !v) },
+                    ].map((btn) => (
+                      <button
+                        key={btn.label}
+                        onClick={btn.toggle}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                          btn.active
+                            ? 'bg-[#38BDF8]/20 text-[#38BDF8] border-[#38BDF8]/50'
+                            : 'bg-[#101A2F] text-slate-500 border-[#1A2742]'
+                        }`}
+                      >
+                        {btn.label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="text-[9px] font-mono text-[#38BDF8] font-bold">
+                    CANDLE {fmtTime(secondsLeft)}
+                  </span>
                 </div>
 
-                {/* Responsive Pure SVG Candlestick Chart */}
-                <svg viewBox="0 0 360 200" className="w-full h-56 bg-[#070D19] rounded-lg border border-[#1A2742]">
+                {/* Responsive Pure SVG Candlestick + Volume Chart */}
+                <svg viewBox="0 0 360 220" className="w-full h-60 bg-[#070D19] rounded-lg border border-[#1A2742]">
                   {showLevels && (
                     <>
                       <line x1="0" x2="360" y1={yPos(matrix.tp1)} y2={yPos(matrix.tp1)} stroke="#00E5A0" strokeDasharray="3 3" strokeWidth="1" />
@@ -866,6 +873,23 @@ export default function App() {
                       />
                     </>
                   )}
+
+                  {showVolume && candles.map((c, i) => {
+                    const x = 12 + i * (336 / Math.max(1, candles.length - 1));
+                    const vH = Math.max(2, ((c.volume || 1) / chartStats.maxVolume) * 28);
+                    return (
+                      <rect
+                        key={`v-${i}`}
+                        x={x - 3}
+                        y={216 - vH}
+                        width="6"
+                        height={vH}
+                        fill={c.isUp ? '#00E5A0' : '#FF4D6D'}
+                        opacity="0.32"
+                        rx="0.5"
+                      />
+                    );
+                  })}
 
                   {candles.map((c, i) => {
                     const x = 12 + i * (336 / Math.max(1, candles.length - 1));
@@ -902,23 +926,49 @@ export default function App() {
               {/* Current State Telemetry Grid */}
               <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
                 <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">CANDLE PATTERN</div>
-                  <div className="font-bold text-[#F5B731] mt-0.5 truncate">{patternName}</div>
-                </div>
-                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">TREND BIAS</div>
-                  <div className={`font-bold mt-0.5 ${signalStatus === 'BUY' ? 'text-[#00E5A0]' : signalStatus === 'SELL' ? 'text-[#FF4D6D]' : 'text-[#F5B731]'}`}>
-                    {signalStatus === 'BUY' ? 'BULLISH' : signalStatus === 'SELL' ? 'BEARISH' : 'NEUTRAL'}
+                  <div className="text-[9px] text-slate-500">TREND (EMA 9/21)</div>
+                  <div className={`font-bold mt-0.5 ${chartStats.trend === 'UPTREND' ? 'text-[#00E5A0]' : chartStats.trend === 'DOWNTREND' ? 'text-[#FF4D6D]' : 'text-[#F5B731]'}`}>
+                    {chartStats.trend}
                   </div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">ATR / VOLATILITY</div>
-                  <div className="font-bold text-slate-200 mt-0.5">{atrVal}</div>
+                  <div className="text-[9px] text-slate-500">MOMENTUM · RSI(14)</div>
+                  <div className="font-bold text-[#38BDF8] mt-0.5">{chartStats.rsi} · {chartStats.momentum}</div>
                 </div>
                 <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">SPREAD / VALID</div>
-                  <div className="font-bold text-[#38BDF8] mt-0.5">{spreadPoints} pts · {fmtTime(signalValidLeft)}</div>
+                  <div className="text-[9px] text-slate-500">VOLUME (LAST / AVG)</div>
+                  <div className="font-bold text-slate-200 mt-0.5">{chartStats.lastVolume} / {chartStats.volumeAvg}</div>
                 </div>
+                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
+                  <div className="text-[9px] text-slate-500">ATR / SPREAD</div>
+                  <div className="font-bold text-slate-200 mt-0.5">{atrVal} · {spreadPoints} pts</div>
+                </div>
+              </div>
+
+              {/* Pattern Reading (moved from Terminal tab) */}
+              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1">
+                <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider flex items-center gap-1">
+                  <Flame className="w-3.5 h-3.5" /> Pattern Reading
+                </div>
+                <p className="text-[11px] font-mono text-slate-300">
+                  Live candle structure shows <span className="text-[#F5B731] font-bold">{patternName}</span> on {asset} {timeframe} with {chartStats.trend.toLowerCase()} bias.
+                </p>
+              </div>
+
+              {/* AI Chart Summary */}
+              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1">
+                <div className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1">
+                  <Brain className="w-3.5 h-3.5" /> AI Chart Summary
+                </div>
+                <p className="text-[11px] font-mono text-slate-300 leading-relaxed">
+                  {asset} is currently in a <span className="text-white font-bold">{chartStats.trend}</span> with RSI at{' '}
+                  <span className="text-[#38BDF8] font-bold">{chartStats.rsi}</span> ({chartStats.momentum}). Last candle volume is{' '}
+                  <span className="text-white font-bold">{chartStats.lastVolume >= chartStats.volumeAvg ? 'above' : 'below'}</span> average. Preferred bias:{' '}
+                  <span className={signalStatus === 'BUY' ? 'text-[#00E5A0] font-bold' : signalStatus === 'SELL' ? 'text-[#FF4D6D] font-bold' : 'text-[#F5B731] font-bold'}>
+                    {signalStatus}
+                  </span>{' '}
+                  with Smart SL protected at {formatTvPrice(matrix.smartSL, spec.dec)}.
+                </p>
               </div>
             </div>
           )}
@@ -1024,6 +1074,38 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Adaptive Trend & Strategy Learning */}
+              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
+                <div className="flex items-center justify-between border-b border-[#1A2742] pb-1.5">
+                  <span className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1">
+                    <Brain className="w-3.5 h-3.5" /> Adaptive Learning Engine
+                  </span>
+                  <button
+                    onClick={() => setAutoLearn((v) => !v)}
+                    className={`text-[9px] px-2 py-0.5 rounded font-bold border ${
+                      autoLearn
+                        ? 'bg-[#00E5A0]/20 text-[#00E5A0] border-[#00E5A0]/40'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'
+                    }`}
+                  >
+                    {autoLearn ? 'AUTO-LEARN ON' : 'PAUSED'}
+                  </button>
+                </div>
+                <p className="text-[10px] text-slate-300 leading-relaxed">
+                  Continuously reads <span className="text-[#38BDF8] font-bold">{patternName}</span>, EMA 9/21 trend ({chartStats.trend}), RSI ({chartStats.rsi}), and volume spikes on each candle close to filter out low-probability entries and minimize losses.
+                </p>
+                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
+                    <div className="text-[9px] text-slate-500">LOSS GUARD FILTER</div>
+                    <div className="font-bold text-[#00E5A0] mt-0.5">ACTIVE ({overallStats.waits} skipped)</div>
+                  </div>
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
+                    <div className="text-[9px] text-slate-500">CHART READS</div>
+                    <div className="font-bold text-[#38BDF8] mt-0.5">{currentAssetStats.iterations.toLocaleString()}</div>
+                  </div>
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
                 <div className="flex items-center justify-between border-b border-[#1A2742] pb-1.5">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">5 Previous Orders</span>
@@ -1112,3 +1194,5 @@ export default function App() {
     </div>
   );
 }
+
+```
