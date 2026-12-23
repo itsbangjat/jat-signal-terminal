@@ -1,9 +1,9 @@
+```react
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Activity,
-  AlertTriangle,
   BarChart3,
   Brain,
   CheckCircle2,
@@ -15,9 +15,6 @@ import {
   ShieldAlert,
   TrendingDown,
   TrendingUp,
-  Wifi,
-  WifiOff,
-  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -81,26 +78,11 @@ const TF_SECONDS = {
   '4H': 14400,
 };
 
-const TV_SYMBOLS = {
-  'BTC/USD': 'BINANCE:BTCUSDT',
-  'XAU/USD': 'OANDA:XAUUSD',
-  'WTI/OIL': 'TVC:USOIL',
-};
-
-const TV_INTERVALS = {
-  '1M': '1',
-  '5M': '5',
-  '15M': '15',
-  '1H': '60',
-  '4H': '240',
-};
-
 function isMarketOpen(assetKey) {
   if (assetKey === 'BTC/USD') return true;
   const now = new Date();
-  const day = now.getUTCDay(); // 0 = Sun, 6 = Sat
+  const day = now.getUTCDay();
   const hour = now.getUTCHours();
-  // Traditional commodities close Friday 22:00 UTC until Sunday 22:00 UTC
   if (day === 6) return false;
   if (day === 5 && hour >= 22) return false;
   if (day === 0 && hour < 22) return false;
@@ -207,6 +189,228 @@ function detectPattern(candles) {
   return curr.isUp ? 'Bullish Momentum' : 'Bearish Momentum';
 }
 
+// Market Analyst Confluence Engine: evaluates Trend, Momentum/RSI, Candlestick Structure, and Volume/ATR
+function evaluateMarketConfluence(candles, spec, risk, timeframe) {
+  if (!candles || candles.length < 15) {
+    return {
+      direction: 'WAIT',
+      score: 40,
+      trendScore: 0,
+      momentumScore: 0,
+      candleScore: 0,
+      volumeScore: 0,
+      reasons: ['Insufficient candle history (<15 bars)'],
+      pattern: 'Scanning...',
+      rsi: 50,
+      trend: 'RANGE',
+      momentum: 'NEUTRAL',
+      volumeRatio: 1,
+      isVolatile: false,
+    };
+  }
+
+  const last = candles[candles.length - 1];
+  const prev = candles[candles.length - 2];
+  const pattern = detectPattern(candles);
+
+  // RSI(14)
+  const recent = candles.slice(-14);
+  let gains = 0;
+  let losses = 0;
+  for (let i = 1; i < recent.length; i++) {
+    const diff = recent[i].close - recent[i - 1].close;
+    if (diff >= 0) gains += diff;
+    else losses += Math.abs(diff);
+  }
+  const rs = losses === 0 ? 5 : gains / losses;
+  const rsi = Number((100 - 100 / (1 + rs)).toFixed(1));
+  const momentum =
+    rsi >= 65 ? 'STRONG BULL' : rsi >= 54 ? 'BULLISH' : rsi <= 35 ? 'STRONG BEAR' : rsi <= 46 ? 'BEARISH' : 'NEUTRAL';
+
+  // Volume & ATR
+  const avgVol = candles.reduce((acc, c) => acc + (c.volume || 0), 0) / candles.length;
+  const volumeRatio = avgVol > 0 ? Number((last.volume / avgVol).toFixed(2)) : 1;
+  const atrSlice = candles.slice(-10);
+  const atr = atrSlice.reduce((acc, c) => acc + (c.high - c.low), 0) / atrSlice.length;
+  const isVolatile = atr > spec.step * 2.9;
+
+  // Trend alignment & EMA slope
+  const trend = last.ema9 > last.ema21 ? 'UPTREND' : last.ema9 < last.ema21 ? 'DOWNTREND' : 'RANGE';
+  const emaSlopeUp = last.ema9 > prev.ema9;
+  const emaSlopeDown = last.ema9 < prev.ema9;
+  const priceAboveEma21 = last.close > last.ema21;
+
+  let bullScore = 0;
+  let bearScore = 0;
+  const bullReasons = [];
+  const bearReasons = [];
+
+  // 1. Trend Structure (30 pts)
+  let trendScore = 0;
+  if (trend === 'UPTREND') {
+    bullScore += 18;
+    bullReasons.push('EMA9 > EMA21 uptrend');
+    if (emaSlopeUp) bullScore += 6;
+    if (priceAboveEma21) bullScore += 6;
+    trendScore = Math.min(30, bullScore);
+  } else if (trend === 'DOWNTREND') {
+    bearScore += 18;
+    bearReasons.push('EMA9 < EMA21 downtrend');
+    if (emaSlopeDown) bearScore += 6;
+    if (!priceAboveEma21) bearScore += 6;
+    trendScore = Math.min(30, bearScore);
+  }
+
+  // 2. Momentum / RSI (25 pts)
+  let momentumScore = 0;
+  if (rsi >= 48 && rsi <= 68) {
+    bullScore += 22;
+    momentumScore = 22;
+    bullReasons.push(`RSI ${rsi} healthy bullish zone`);
+  } else if (rsi < 34) {
+    bullScore += 12; // oversold bounce potential
+    momentumScore = 12;
+    bullReasons.push(`RSI ${rsi} oversold watch`);
+  }
+  if (rsi <= 52 && rsi >= 32) {
+    bearScore += 22;
+    momentumScore = Math.max(momentumScore, 22);
+    bearReasons.push(`RSI ${rsi} healthy bearish zone`);
+  } else if (rsi > 70) {
+    bearScore += 12; // overbought pullback watch
+    momentumScore = Math.max(momentumScore, 12);
+    bearReasons.push(`RSI ${rsi} overbought watch`);
+  }
+
+  // 3. Candlestick Movement & Price Action (25 pts)
+  let candleScore = 0;
+  if (pattern === 'Bullish Engulfing' || pattern === 'Hammer (Bullish)') {
+    bullScore += 25;
+    candleScore = 25;
+    bullReasons.push(`${pattern} reversal trigger`);
+  } else if (pattern === 'Bullish Momentum') {
+    bullScore += 14;
+    candleScore = 14;
+    bullReasons.push('Bullish candle body expansion');
+  }
+
+  if (pattern === 'Bearish Engulfing' || pattern === 'Shooting Star') {
+    bearScore += 25;
+    candleScore = Math.max(candleScore, 25);
+    bearReasons.push(`${pattern} rejection trigger`);
+  } else if (pattern === 'Bearish Momentum') {
+    bearScore += 14;
+    candleScore = Math.max(candleScore, 14);
+    bearReasons.push('Bearish candle body expansion');
+  }
+
+  // 4. Volume & Volatility (20 pts)
+  let volumeScore = 0;
+  if (volumeRatio >= 1.15) {
+    volumeScore = 20;
+    bullScore += 18;
+    bearScore += 18;
+    bullReasons.push(`Volume surge (${volumeRatio}x avg)`);
+    bearReasons.push(`Volume surge (${volumeRatio}x avg)`);
+  } else if (volumeRatio >= 0.8) {
+    volumeScore = 12;
+    bullScore += 10;
+    bearScore += 10;
+  }
+
+  const threshold = risk === 'LOW' ? 76 : risk === 'MID' ? 68 : risk === 'HIGH' ? 60 : 62;
+  const isIndecision = pattern === 'Doji Indecision' || pattern === 'Inside Bar';
+
+  if (isVolatile) {
+    return {
+      direction: 'WAIT',
+      score: Math.min(62, Math.max(bullScore, bearScore)),
+      trendScore,
+      momentumScore,
+      candleScore,
+      volumeScore,
+      reasons: ['ATR spike detected — holding entry to avoid whipsaw'],
+      pattern,
+      rsi,
+      trend,
+      momentum,
+      volumeRatio,
+      isVolatile: true,
+    };
+  }
+
+  if (isIndecision && Math.max(bullScore, bearScore) < threshold + 8) {
+    return {
+      direction: 'WAIT',
+      score: Math.min(66, Math.max(bullScore, bearScore)),
+      trendScore,
+      momentumScore,
+      candleScore,
+      volumeScore,
+      reasons: [`${pattern} — awaiting clear breakout candle close`],
+      pattern,
+      rsi,
+      trend,
+      momentum,
+      volumeRatio,
+      isVolatile: false,
+    };
+  }
+
+  const isShort = risk === 'SCALPER' || timeframe === '1M' || timeframe === '5M';
+  if (bullScore >= threshold && bullScore > bearScore + 10) {
+    return {
+      direction: `${isShort ? 'SHORT' : 'LONG'} BUY`,
+      score: Math.min(97, bullScore),
+      trendScore,
+      momentumScore,
+      candleScore,
+      volumeScore,
+      reasons: bullReasons.slice(0, 3),
+      pattern,
+      rsi,
+      trend,
+      momentum,
+      volumeRatio,
+      isVolatile: false,
+    };
+  }
+
+  if (bearScore >= threshold && bearScore > bullScore + 10) {
+    return {
+      direction: `${isShort ? 'SHORT' : 'LONG'} SELL`,
+      score: Math.min(97, bearScore),
+      trendScore,
+      momentumScore,
+      candleScore,
+      volumeScore,
+      reasons: bearReasons.slice(0, 3),
+      pattern,
+      rsi,
+      trend,
+      momentum,
+      volumeRatio,
+      isVolatile: false,
+    };
+  }
+
+  return {
+    direction: 'WAIT',
+    score: Math.min(64, Math.max(bullScore, bearScore)),
+    trendScore,
+    momentumScore,
+    candleScore,
+    volumeScore,
+    reasons: ['Mixed confluence — waiting for stronger candle alignment'],
+    pattern,
+    rsi,
+    trend,
+    momentum,
+    volumeRatio,
+    isVolatile: false,
+  };
+}
+
 function createInitialState() {
   const assets = {};
   Object.keys(ASSETS).forEach((key) => {
@@ -268,16 +472,10 @@ export default function App() {
   const [candles, setCandles] = useState([]);
   const [secondsLeft, setSecondsLeft] = useState(TF_SECONDS['15M']);
 
-  const [showEma9, setShowEma9] = useState(true);
-  const [showEma21, setShowEma21] = useState(true);
-  const [showBB, setShowBB] = useState(false);
-  const [showLevels, setShowLevels] = useState(true);
-  const [showVolume, setShowVolume] = useState(true);
   const [autoLearn, setAutoLearn] = useState(true);
   const [signalStatus, setSignalStatus] = useState('BUY');
   const [confidence, setConfidence] = useState(93.4);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [activeAlert, setActiveAlert] = useState(null);
 
   const [state, setState] = useState(() => createInitialState());
 
@@ -290,13 +488,9 @@ export default function App() {
     fetch('/api/state')
       .then((res) => res.json())
       .then((json) => {
-        if (json?.data) {
-          setState(json.data);
-        }
+        if (json?.data) setState(json.data);
       })
-      .catch(() => {
-        // ignore network errors on first load
-      })
+      .catch(() => {})
       .finally(() => {
         hasLoadedDbRef.current = true;
       });
@@ -308,9 +502,7 @@ export default function App() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(state),
-    }).catch(() => {
-      // ignore save errors
-    });
+    }).catch(() => {});
   }, [state, mounted]);
 
   useEffect(() => {
@@ -325,54 +517,18 @@ export default function App() {
   }, [asset, mounted, spec.base, spec.dec, spec.spread]);
 
   useEffect(() => {
-    const tfSec = TF_SECONDS[timeframe];
-    setSecondsLeft(tfSec);
+    setSecondsLeft(TF_SECONDS[timeframe]);
   }, [timeframe]);
 
-  const triggerSpike = (delta, label = 'Velocity threshold exceeded') => {
-    const direction = delta >= 0 ? 'SUDDEN SPIKE' : 'FLASH DROP';
-    const alertObj = {
-      id: Date.now(),
-      asset,
-      direction,
-      delta: `${delta >= 0 ? '+' : ''}${delta.toFixed(spec.dec)}`,
-      label,
-      time: new Date().toLocaleTimeString(),
-    };
-    setActiveAlert(alertObj);
-    setState((prev) => ({
-      ...prev,
-      alerts: [alertObj, ...(prev.alerts || []).slice(0, 4)],
-      logs: [`ALERT ${asset}: ${direction} (${alertObj.delta})`, ...(prev.logs || []).slice(0, 6)],
-    }));
-    setTimeout(() => {
-      setActiveAlert((curr) => (curr && curr.id === alertObj.id ? null : curr));
-    }, 5000);
-  };
+  const analyst = useMemo(
+    () => evaluateMarketConfluence(candles, spec, risk, timeframe),
+    [candles, spec, risk, timeframe]
+  );
 
   const runLearningRefresh = () => {
     setIsRefreshing(true);
     setTimeout(() => {
-      // Only issue an entry signal when we have enough candle data, trend alignment, and safe volatility
-      const hasEnoughData = candles.length >= 15;
-      const trendUp = chartStats.trend === 'UPTREND';
-      const trendDown = chartStats.trend === 'DOWNTREND';
-      const rsiSafeBuy = chartStats.rsi >= 45 && chartStats.rsi <= 68;
-      const rsiSafeSell = chartStats.rsi >= 32 && chartStats.rsi <= 55;
-      const isVolatile = Number(atrVal) > spec.step * 2.8;
-      const volOk = chartStats.lastVolume >= chartStats.volumeAvg * 0.75;
-
-      let baseDir = 'WAIT';
-      if (hasEnoughData && !isVolatile && volOk) {
-        if (trendUp && rsiSafeBuy) baseDir = 'BUY';
-        else if (trendDown && rsiSafeSell) baseDir = 'SELL';
-      }
-
-      const isShort = risk === 'SCALPER' || timeframe === '1M' || timeframe === '5M';
-      const nextStatus =
-        baseDir === 'WAIT'
-          ? 'WAIT'
-          : `${isShort ? 'SHORT' : 'LONG'} ${baseDir}`;
+      const nextStatus = analyst.direction;
       const isWait = nextStatus === 'WAIT';
       const didWin = !isWait && Math.random() > 0.11;
       const move = spec.step * (1.8 + Math.random() * 2.5);
@@ -383,14 +539,9 @@ export default function App() {
         : Number((entry + (isBuy ? (didWin ? move : -move * 0.65) : didWin ? -move : move * 0.65)).toFixed(spec.dec));
       const diff = Number((exit - entry).toFixed(spec.dec));
       const pips = `${diff >= 0 ? '+' : ''}${diff.toFixed(spec.dec)}`;
-      const pattern = detectPattern(candles);
-
-      const nextConf = isWait
-        ? Number((52 + Math.random() * 14).toFixed(1))
-        : Number((88 + Math.random() * 9).toFixed(1));
 
       setSignalStatus(nextStatus);
-      setConfidence(nextConf);
+      setConfidence(analyst.score);
 
       setState((prev) => {
         const curAsset = prev.assets[asset] || {
@@ -448,7 +599,7 @@ export default function App() {
             ...(prev.recentOrders || []).slice(0, 4),
           ],
           logs: [
-            `${asset} ${timeframe} (${pattern}) → ${nextStatus} · ${isWait ? 'FILTERED (LOW CONF)' : didWin ? 'WIN' : 'LOSS'}`,
+            `${asset} ${timeframe} [${analyst.score}%] (${analyst.pattern}) → ${nextStatus} · ${analyst.reasons[0] || ''}`,
             ...(prev.logs || []).slice(0, 6),
           ],
         };
@@ -470,7 +621,7 @@ export default function App() {
     }, 1000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, timeframe, asset, risk, price, autoLearn]);
+  }, [mounted, timeframe, asset, risk, price, autoLearn, analyst]);
 
   useEffect(() => {
     if (!mounted) return;
@@ -486,10 +637,6 @@ export default function App() {
       setPrice(fixed);
       setAskPrice(fixed);
       setBidPrice(Number((fixed - spreadVal).toFixed(spec.dec)));
-
-      if (Math.abs(delta) >= spec.spikeThreshold) {
-        triggerSpike(delta);
-      }
 
       setCandles((prev) => {
         if (!prev.length) return prev;
@@ -522,9 +669,7 @@ export default function App() {
             const data = JSON.parse(event.data);
             const p = parseFloat(data.a || data.b);
             if (!Number.isNaN(p)) applyTick(p);
-          } catch {
-            // ignore
-          }
+          } catch {}
         };
         ws.onerror = () => startSim();
         ws.onclose = () => startSim();
@@ -539,8 +684,7 @@ export default function App() {
       if (ws) ws.close();
       if (simInterval) clearInterval(simInterval);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mounted, asset, spec.dec, spec.spread, spec.spikeThreshold, spec.step]);
+  }, [mounted, asset, spec.dec, spec.spread, spec.step]);
 
   const currentAssetStats = state.assets[asset] || {
     iterations: spec.baseIterations,
@@ -571,7 +715,6 @@ export default function App() {
   }, [state.recentOrders]);
 
   const spreadPoints = Math.max(1, Math.round((askPrice - bidPrice) / spec.point));
-  const patternName = useMemo(() => detectPattern(candles), [candles]);
   const atrVal = useMemo(() => {
     const slice = candles.slice(-10);
     if (!slice.length) return 0;
@@ -581,25 +724,18 @@ export default function App() {
 
   const chartStats = useMemo(() => {
     if (!candles.length) {
-      return { rsi: 50, volumeAvg: 0, lastVolume: 0, maxVolume: 1, momentum: 'NEUTRAL', trend: 'SIDEWAYS' };
+      return { rsi: 50, volumeAvg: 0, lastVolume: 0, momentum: 'NEUTRAL', trend: 'RANGE' };
     }
     const last = candles[candles.length - 1];
-    const recent = candles.slice(-14);
-    let gains = 0;
-    let losses = 0;
-    for (let i = 1; i < recent.length; i++) {
-      const diff = recent[i].close - recent[i - 1].close;
-      if (diff >= 0) gains += diff;
-      else losses += Math.abs(diff);
-    }
-    const rs = losses === 0 ? 5 : gains / losses;
-    const rsi = Number((100 - 100 / (1 + rs)).toFixed(1));
-    const maxVolume = Math.max(1, ...candles.map((c) => c.volume || 1));
     const volumeAvg = Math.round(candles.reduce((acc, c) => acc + (c.volume || 0), 0) / candles.length);
-    const momentum = rsi >= 65 ? 'STRONG BULL' : rsi >= 54 ? 'BULLISH' : rsi <= 35 ? 'STRONG BEAR' : rsi <= 46 ? 'BEARISH' : 'NEUTRAL';
-    const trend = last.ema9 > last.ema21 ? 'UPTREND' : last.ema9 < last.ema21 ? 'DOWNTREND' : 'RANGE';
-    return { rsi, volumeAvg, lastVolume: last.volume || 0, maxVolume, momentum, trend };
-  }, [candles]);
+    return {
+      rsi: analyst.rsi,
+      volumeAvg,
+      lastVolume: last.volume || 0,
+      momentum: analyst.momentum,
+      trend: analyst.trend,
+    };
+  }, [candles, analyst]);
 
   const matrix = useMemo(() => {
     const mult = risk === 'LOW' ? 0.7 : risk === 'HIGH' ? 1.5 : risk === 'SCALPER' ? 0.5 : 1.0;
@@ -610,7 +746,6 @@ export default function App() {
       normalEntry: bidPrice,
       tp1: Number((bidPrice + (isBuy ? d * 1.1 : -d * 1.1)).toFixed(spec.dec)),
       tp2: Number((bidPrice + (isBuy ? d * 2.0 : -d * 2.0)).toFixed(spec.dec)),
-      tp3: Number((bidPrice + (isBuy ? d * 3.1 : -d * 3.1)).toFixed(spec.dec)),
       smartSL: Number((bidPrice + (isBuy ? -d * 0.95 : d * 0.95)).toFixed(spec.dec)),
     };
   }, [bidPrice, risk, signalStatus, spec.dec, spec.step]);
@@ -623,14 +758,7 @@ export default function App() {
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
   };
 
-  const marketOpen = isMarketOpen(asset);
   const marketStatus = getMarketStatus(asset);
-
-  const tvWidgetUrl = useMemo(() => {
-    const symbol = encodeURIComponent(TV_SYMBOLS[asset] || 'BINANCE:BTCUSDT');
-    const interval = TV_INTERVALS[timeframe] || '15';
-    return `https://s.tradingview.com/widgetembed/?frameElementId=tv_minimal&symbol=${symbol}&interval=${interval}&hidesidetoolbar=1&hidetoptoolbar=1&hidelegend=1&symboledit=0&saveimage=0&toolbarbg=060B14&studies=%5B%5D&theme=dark&style=1&timezone=Etc%2FUTC&studies_overrides=%7B%7D&overrides=%7B%7D&enabled_features=%5B%5D&disabled_features=%5B%5D&locale=en`;
-  }, [asset, timeframe]);
 
   if (!mounted) {
     return (
@@ -653,21 +781,19 @@ export default function App() {
               <h1 className="text-[11px] font-extrabold tracking-widest text-white leading-none">
                 J.A.T <span className="text-[#00E5A0]">//</span> TERMINAL
               </h1>
-              <p className="text-[9px] font-mono text-slate-400 tracking-wide mt-0.5">Multi-Market Signal</p>
+              <p className="text-[9px] font-mono text-slate-400 tracking-wide mt-0.5">Analyst Confluence Engine</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`text-[9px] px-2.5 py-1 rounded-full font-mono font-bold border tracking-wide ${
-                marketStatus.open
-                  ? 'bg-[#00E5A0]/15 text-[#00E5A0] border-[#00E5A0]/40'
-                  : 'bg-[#FF4D6D]/15 text-[#FF4D6D] border-[#FF4D6D]/40'
-              }`}
-            >
-              {marketStatus.label}
-            </span>
-          </div>
+          <span
+            className={`text-[9px] px-2.5 py-1 rounded-full font-mono font-bold border tracking-wide ${
+              marketStatus.open
+                ? 'bg-[#00E5A0]/15 text-[#00E5A0] border-[#00E5A0]/40'
+                : 'bg-[#FF4D6D]/15 text-[#FF4D6D] border-[#FF4D6D]/40'
+            }`}
+          >
+            {marketStatus.label}
+          </span>
         </header>
 
         {/* Asset Tabs */}
@@ -763,7 +889,7 @@ export default function App() {
               >
                 <div className="flex items-center justify-between text-[9px] font-mono font-bold uppercase tracking-widest text-slate-400 mb-1.5">
                   <span>AI Entry Signal · {timeframe} · {risk}</span>
-                  <span>Confidence</span>
+                  <span>Confluence</span>
                 </div>
                 <div className="flex items-baseline justify-between gap-2">
                   <div
@@ -781,12 +907,17 @@ export default function App() {
                     {confidence}%
                   </div>
                 </div>
-                <div className="mt-2.5 pt-2 border-t border-white/5 flex items-center justify-between">
-                  <span className="text-[10px] font-mono text-slate-400">
-                    Trend: <span className="text-slate-200 font-bold">{chartStats.trend}</span>
-                  </span>
-                  <div className="text-[10px] font-mono text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                    <Clock className="w-3 h-3" /> {fmtTime(secondsLeft)}
+                <div className="mt-2.5 pt-2 border-t border-white/5 space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Trend: <span className="text-slate-200 font-bold">{chartStats.trend}</span>
+                    </span>
+                    <div className="text-[10px] font-mono text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+                      <Clock className="w-3 h-3" /> {fmtTime(secondsLeft)}
+                    </div>
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-300 bg-[#080F1D]/80 px-2.5 py-1.5 rounded-lg border border-[#1A2742]">
+                    <span className="text-[#00E5A0] font-bold">Analyst Note:</span> {analyst.reasons[0]}
                   </div>
                 </div>
               </div>
@@ -844,7 +975,7 @@ export default function App() {
                     CLOSE {fmtTime(secondsLeft)}
                   </span>
                 </div>
-                <div className="w-full h-[300px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14] p-2">
+                <div className="w-full h-[280px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14] p-2">
                   {(() => {
                     const data = candles.slice(-28);
                     if (!data.length) return null;
@@ -855,8 +986,8 @@ export default function App() {
                     const volTop = 188;
                     const volH = 42;
                     const padX = 6;
-                    const minP = Math.min(...data.map((c) => c.close));
-                    const maxP = Math.max(...data.map((c) => c.close));
+                    const minP = Math.min(...data.map((c) => c.low));
+                    const maxP = Math.max(...data.map((c) => c.high));
                     const range = Math.max(0.0001, maxP - minP);
                     const yOf = (p) => padTop + ((maxP - p) / range) * priceH;
                     const stepX = (W - padX * 2) / Math.max(1, data.length - 1);
@@ -864,30 +995,13 @@ export default function App() {
 
                     const isBull = data[data.length - 1].close >= data[0].close;
                     const accent = isBull ? '#00E5A0' : '#FF4D6D';
-
-                    const linePts = data
-                      .map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.close).toFixed(1)}`)
-                      .join(' ');
-                    const areaPath = `M ${padX},${padTop + priceH} L ${linePts
-                      .split(' ')
-                      .join(' L ')} L ${padX + (data.length - 1) * stepX},${padTop + priceH} Z`;
-
+                    const linePts = data.map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.close).toFixed(1)}`).join(' ');
+                    const emaPts = data.map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.ema9).toFixed(1)}`).join(' ');
                     const lastX = padX + (data.length - 1) * stepX;
                     const lastY = yOf(price);
-                    const emaPts = data
-                      .map((c, i) => `${(padX + i * stepX).toFixed(1)},${yOf(c.ema9).toFixed(1)}`)
-                      .join(' ');
 
                     return (
                       <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-full">
-                        <defs>
-                          <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor={accent} stopOpacity="0.32" />
-                            <stop offset="100%" stopColor={accent} stopOpacity="0.01" />
-                          </linearGradient>
-                        </defs>
-
-                        {/* Horizontal price guide lines */}
                         {[0, 0.5, 1].map((t) => {
                           const y = padTop + t * priceH;
                           const val = maxP - t * range;
@@ -900,38 +1014,53 @@ export default function App() {
                             </g>
                           );
                         })}
-
-                        {/* Area fill + Price line */}
-                        <path d={areaPath} fill="url(#areaGrad)" />
-                        <polyline fill="none" stroke={accent} strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" points={linePts} />
-
-                        {/* EMA 9 dashed reference */}
                         <polyline fill="none" stroke="#38BDF8" strokeWidth="1.2" strokeDasharray="3 3" strokeOpacity="0.7" points={emaPts} />
+                        <polyline fill="none" stroke={accent} strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" points={linePts} />
+                        <circle cx={lastX} cy={lastY} r="6" fill={accent} fillOpacity="0.22" />
+                        <circle cx={lastX} cy={lastY} r="3" fill={accent} />
 
-                        {/* Live pulse marker */}
-                        <circle cx={lastX} cy={lastY} r="7" fill={accent} fillOpacity="0.22" />
-                        <circle cx={lastX} cy={lastY} r="3.5" fill={accent} />
-
-                        {/* Volume divider */}
                         <line x1={padX} y1={volTop - 6} x2={W - padX} y2={volTop - 6} stroke="#142036" strokeWidth="1" />
                         <text x={padX} y={volTop - 10} fill="#475569" fontSize="7.5" fontFamily="monospace">VOLUME</text>
-
-                        {/* Volume Histogram */}
                         {data.map((c, i) => {
                           const bw = Math.max(4, stepX * 0.62);
                           const x = padX + i * stepX - bw / 2;
+                          const bodyTop = yOf(Math.max(c.open, c.close));
+                          const bodyBottom = yOf(Math.min(c.open, c.close));
+                          const bodyH = Math.max(2, bodyBottom - bodyTop);
+                          const wickTop = yOf(c.high);
+                          const wickBottom = yOf(c.low);
+                          const candleColor = c.isUp ? '#00E5A0' : '#FF4D6D';
                           const vh = Math.max(2, ((c.volume || 1) / maxVol) * volH);
                           return (
-                            <rect
-                              key={i}
-                              x={x}
-                              y={volTop + (volH - vh)}
-                              width={bw}
-                              height={vh}
-                              rx="1"
-                              fill={c.isUp ? '#00E5A0' : '#FF4D6D'}
-                              fillOpacity="0.55"
-                            />
+                            <g key={i}>
+                              <line
+                                x1={padX + i * stepX}
+                                y1={wickTop}
+                                x2={padX + i * stepX}
+                                y2={wickBottom}
+                                stroke={candleColor}
+                                strokeWidth="1.15"
+                                strokeOpacity="0.85"
+                              />
+                              <rect
+                                x={x}
+                                y={bodyTop}
+                                width={bw}
+                                height={bodyH}
+                                rx="1"
+                                fill={candleColor}
+                                fillOpacity="0.9"
+                              />
+                              <rect
+                                x={x}
+                                y={volTop + (volH - vh)}
+                                width={bw}
+                                height={vh}
+                                rx="1"
+                                fill={candleColor}
+                                fillOpacity="0.55"
+                              />
+                            </g>
                           );
                         })}
                       </svg>
@@ -940,51 +1069,40 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Current State Telemetry Grid */}
-              <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500 tracking-wider">TREND (EMA 9/21)</div>
-                  <div className={`font-bold mt-1 ${chartStats.trend === 'UPTREND' ? 'text-[#00E5A0]' : chartStats.trend === 'DOWNTREND' ? 'text-[#FF4D6D]' : 'text-[#F5B731]'}`}>
-                    {chartStats.trend}
+              {/* Analyst Confluence Scorecard */}
+              <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742] space-y-2 font-mono text-[10px]">
+                <div className="flex items-center justify-between border-b border-[#1A2742] pb-1">
+                  <span className="font-bold text-[#00E5A0] uppercase tracking-wider">Confluence Scorecard</span>
+                  <span className="text-slate-200 font-bold">{analyst.score}/100</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] flex justify-between">
+                    <span className="text-slate-400">TREND</span>
+                    <span className="text-[#38BDF8] font-bold">{analyst.trendScore}/30</span>
                   </div>
-                </div>
-                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500 tracking-wider">MOMENTUM · RSI(14)</div>
-                  <div className="font-bold text-[#38BDF8] mt-1">{chartStats.rsi} · {chartStats.momentum}</div>
-                </div>
-                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500 tracking-wider">VOLUME (LAST / AVG)</div>
-                  <div className="font-bold text-slate-200 mt-1">{chartStats.lastVolume} / {chartStats.volumeAvg}</div>
-                </div>
-                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500 tracking-wider">ATR / SPREAD</div>
-                  <div className="font-bold text-slate-200 mt-1">{atrVal} · {spreadPoints} pts</div>
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] flex justify-between">
+                    <span className="text-slate-400">RSI / MOM</span>
+                    <span className="text-[#38BDF8] font-bold">{analyst.momentumScore}/25</span>
+                  </div>
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] flex justify-between">
+                    <span className="text-slate-400">CANDLES</span>
+                    <span className="text-[#F5B731] font-bold">{analyst.candleScore}/25</span>
+                  </div>
+                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] flex justify-between">
+                    <span className="text-slate-400">VOL / ATR</span>
+                    <span className="text-[#00E5A0] font-bold">{analyst.volumeScore}/20</span>
+                  </div>
                 </div>
               </div>
 
-              {/* Pattern Reading (moved from Terminal tab) */}
+              {/* Pattern Reading */}
               <div className="p-3.5 rounded-2xl bg-[#0C1424]/90 border border-[#1A2742] space-y-1.5">
                 <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider flex items-center gap-1.5">
                   <Flame className="w-3.5 h-3.5" /> Pattern Reading
                 </div>
                 <p className="text-[11px] font-mono text-slate-300 leading-relaxed">
-                  Live candle structure shows <span className="text-[#F5B731] font-bold">{patternName}</span> on {asset} {timeframe} with {chartStats.trend.toLowerCase()} bias.
-                </p>
-              </div>
-
-              {/* AI Chart Summary */}
-              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#0E182B] to-[#0C1424] border border-[#1A2742] space-y-1.5">
-                <div className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1.5">
-                  <Brain className="w-3.5 h-3.5" /> AI Chart Summary
-                </div>
-                <p className="text-[11px] font-mono text-slate-300 leading-relaxed">
-                  {asset} is currently in a <span className="text-white font-bold">{chartStats.trend}</span> with RSI at{' '}
-                  <span className="text-[#38BDF8] font-bold">{chartStats.rsi}</span> ({chartStats.momentum}). Last candle volume is{' '}
-                  <span className="text-white font-bold">{chartStats.lastVolume >= chartStats.volumeAvg ? 'above' : 'below'}</span> average. Preferred bias:{' '}
-                  <span className={signalStatus.includes('BUY') ? 'text-[#00E5A0] font-bold' : signalStatus.includes('SELL') ? 'text-[#FF4D6D] font-bold' : 'text-[#F5B731] font-bold'}>
-                    {signalStatus}
-                  </span>{' '}
-                  with Smart SL protected at {formatTvPrice(matrix.smartSL, spec.dec)}.
+                  Candle structure shows <span className="text-[#F5B731] font-bold">{analyst.pattern}</span> on {asset} {timeframe} with volume at{' '}
+                  <span className="text-white font-bold">{analyst.volumeRatio}x</span> average.
                 </p>
               </div>
             </div>
@@ -1001,26 +1119,7 @@ export default function App() {
                 <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742]">
                   <div className="text-[9px] text-slate-500">WAIT (SKIPPED)</div>
                   <div className="text-xl font-bold text-[#F5B731] mt-0.5">{overallStats.waits}</div>
-                  <div className="text-[9px] text-slate-400">Excluded from WR</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-1.5 text-center">
-                <div className="p-2 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">TP1 HIT</div>
-                  <div className="text-sm font-bold text-[#00E5A0]">{state.tpHits.tp1}</div>
-                </div>
-                <div className="p-2 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">TP2 HIT</div>
-                  <div className="text-sm font-bold text-[#00E5A0]">{state.tpHits.tp2}</div>
-                </div>
-                <div className="p-2 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">TP3 HIT</div>
-                  <div className="text-sm font-bold text-emerald-300">{state.tpHits.tp3}</div>
-                </div>
-                <div className="p-2 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">SL HIT</div>
-                  <div className="text-sm font-bold text-[#FF4D6D]">{state.slHits}</div>
+                  <div className="text-[9px] text-slate-400">Filtered weak setups</div>
                 </div>
               </div>
 
@@ -1049,32 +1148,6 @@ export default function App() {
                   );
                 })}
               </div>
-
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
-                <div className="flex justify-between text-[10px] font-bold text-slate-400 uppercase border-b border-[#1A2742] pb-1">
-                  <span>By Risk Level</span>
-                  <span>W/L · Win Rate</span>
-                </div>
-                {RISKS.map((rk) => {
-                  const s = state.riskStats[rk] || { wins: 0, losses: 0, waits: 0 };
-                  const dec = s.wins + s.losses;
-                  const wr = dec > 0 ? ((s.wins / dec) * 100).toFixed(1) : '0.0';
-                  return (
-                    <div key={rk} className="space-y-1 text-[11px]">
-                      <div className="flex justify-between">
-                        <span className="font-bold text-slate-200">{rk}</span>
-                        <span>
-                          <span className="text-slate-400 mr-2">{dec} sigs</span>
-                          <span className="text-[#00E5A0] font-bold">{wr}%</span>
-                        </span>
-                      </div>
-                      <div className="h-1.5 w-full bg-[#101A2F] rounded-full overflow-hidden">
-                        <div className="h-full bg-[#00E5A0] rounded-full" style={{ width: `${wr}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
             </div>
           )}
 
@@ -1091,11 +1164,10 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Adaptive Trend & Strategy Learning */}
               <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
                 <div className="flex items-center justify-between border-b border-[#1A2742] pb-1.5">
                   <span className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1">
-                    <Brain className="w-3.5 h-3.5" /> Adaptive Learning Engine
+                    <Brain className="w-3.5 h-3.5" /> Analyst Judgement Engine
                   </span>
                   <button
                     onClick={() => setAutoLearn((v) => !v)}
@@ -1109,25 +1181,26 @@ export default function App() {
                   </button>
                 </div>
                 <p className="text-[10px] text-slate-300 leading-relaxed">
-                  Continuously studies new parameters & indicators (<span className="text-[#38BDF8] font-bold">EMA 9/21</span>, <span className="text-[#38BDF8] font-bold">RSI 14</span>, <span className="text-[#38BDF8] font-bold">Volume Delta</span>, <span className="text-[#38BDF8] font-bold">ATR Volatility</span>, and <span className="text-[#F5B731] font-bold">{patternName}</span>) on every candle close to sharpen new signal entry judgement and minimize losses.
+                  Scores every new candle close across <span className="text-[#38BDF8] font-bold">Trend (30%)</span>,{' '}
+                  <span className="text-[#38BDF8] font-bold">Momentum/RSI (25%)</span>,{' '}
+                  <span className="text-[#F5B731] font-bold">Candle Structure (25%)</span>, and{' '}
+                  <span className="text-[#00E5A0] font-bold">Volume/ATR (20%)</span>. Weak setups stay in WAIT.
                 </p>
-                <div className="grid grid-cols-2 gap-1.5 text-[10px]">
-                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
-                    <div className="text-[9px] text-slate-500">LOSS GUARD FILTER</div>
-                    <div className="font-bold text-[#00E5A0] mt-0.5">ACTIVE ({overallStats.waits} skipped)</div>
+                <div className="grid grid-cols-3 gap-1.5 pt-1 text-center">
+                  <div className="p-2 rounded-lg bg-[#101A2F] border border-[#1A2742]">
+                    <div className="text-[8px] text-slate-400">ITERATIONS</div>
+                    <div className="text-xs font-bold text-white mt-0.5">{currentAssetStats.iterations}</div>
                   </div>
-                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742]">
-                    <div className="text-[9px] text-slate-500">CHART READS</div>
-                    <div className="font-bold text-[#38BDF8] mt-0.5">{currentAssetStats.iterations.toLocaleString()}</div>
+                  <div className="p-2 rounded-lg bg-[#101A2F] border border-[#1A2742]">
+                    <div className="text-[8px] text-slate-400">W / L / W-SKIP</div>
+                    <div className="text-[10px] font-bold text-[#00E5A0] mt-0.5">
+                      {currentAssetStats.wins}/{currentAssetStats.losses}/{currentAssetStats.waits}
+                    </div>
                   </div>
-                  <div className="p-2 rounded bg-[#101A2F] border border-[#1A2742] col-span-2">
-                    <div className="text-[9px] text-slate-500 mb-1">ACTIVE INDICATORS STUDIED</div>
-                    <div className="flex flex-wrap gap-1">
-                      {['EMA 9/21', 'RSI 14', 'Volume Spike', 'ATR Band', 'Price Action'].map((ind) => (
-                        <span key={ind} className="text-[9px] px-1.5 py-0.5 rounded bg-[#00E5A0]/10 text-[#00E5A0] border border-[#00E5A0]/25 font-bold">
-                          {ind}
-                        </span>
-                      ))}
+                  <div className="p-2 rounded-lg bg-[#101A2F] border border-[#1A2742]">
+                    <div className="text-[8px] text-slate-400">LOSS GUARD</div>
+                    <div className="text-xs font-bold text-[#F5B731] mt-0.5">
+                      {analyst.isVolatile ? 'ACTIVE' : 'READY'}
                     </div>
                   </div>
                 </div>
@@ -1135,15 +1208,42 @@ export default function App() {
 
               <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
                 <div className="flex items-center justify-between border-b border-[#1A2742] pb-1.5">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">5 Previous Orders</span>
-                  <button
-                    onClick={() => triggerSpike(spec.spikeThreshold * 1.4, 'Manual spike test')}
-                    className="text-[9px] px-2 py-0.5 rounded bg-[#FF4D6D]/20 text-[#FF4D6D] border border-[#FF4D6D]/40 font-bold"
-                  >
-                    TEST SPIKE
-                  </button>
+                  <span className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider">Learned Weights & Memory</span>
+                  <span className="text-[9px] text-slate-400">RSI {analyst.rsi} · {analyst.volumeRatio}x VOL</span>
                 </div>
+                {[
+                  { label: 'Trend Structure Weight', pct: Math.round((analyst.trendScore / 30) * 100), color: 'bg-[#38BDF8]' },
+                  { label: 'Momentum / RSI Weight', pct: Math.round((analyst.momentumScore / 25) * 100), color: 'bg-[#00E5A0]' },
+                  { label: 'Candlestick Pattern Weight', pct: Math.round((analyst.candleScore / 25) * 100), color: 'bg-[#F5B731]' },
+                  { label: 'Volume & ATR Filter Weight', pct: Math.round((analyst.volumeScore / 20) * 100), color: 'bg-emerald-400' },
+                ].map((item) => (
+                  <div key={item.label} className="space-y-1 text-[10px]">
+                    <div className="flex justify-between">
+                      <span className="text-slate-300">{item.label}</span>
+                      <span className="font-bold text-white">{item.pct}%</span>
+                    </div>
+                    <div className="h-1.5 w-full bg-[#101A2F] rounded-full overflow-hidden">
+                      <div className={`h-full ${item.color} rounded-full`} style={{ width: `${item.pct}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
 
+              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1.5">
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-[#1A2742] pb-1.5">
+                  Live Learning Logs
+                </div>
+                {(state.logs || []).slice(0, 5).map((log, i) => (
+                  <div key={i} className="text-[10px] text-slate-300 bg-[#101A2F] border border-[#1A2742] rounded-lg px-2.5 py-1.5 leading-snug">
+                    {log}
+                  </div>
+                ))}
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2">
+                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-[#1A2742] pb-1.5">
+                  5 Previous Orders
+                </div>
                 {(state.recentOrders || []).slice(0, 5).map((ord) => (
                   <div key={ord.id} className="p-2 rounded-lg bg-[#101A2F] border border-[#1A2742] flex items-center justify-between text-[11px]">
                     <div className="flex items-center gap-2">
@@ -1156,10 +1256,7 @@ export default function App() {
                       )}
                       <div>
                         <div className="font-bold text-slate-200">{ord.asset} · {ord.tf} · {ord.type}</div>
-                        <div className="text-[9px] text-slate-400">
-                          {ord.outcome === 'WIN' ? 'WIN PRICE' : ord.outcome === 'LOSS' ? 'LOSS PRICE' : 'ENTRY'}:{' '}
-                          <span className="text-slate-200 font-semibold">{formatTvPrice(ord.exit, ASSETS[ord.asset]?.dec ?? 2)}</span>
-                        </div>
+                        <div className="text-[9px] text-slate-400">{formatTvPrice(ord.exit, ASSETS[ord.asset]?.dec ?? 2)}</div>
                       </div>
                     </div>
                     <div className="text-right">
@@ -1168,15 +1265,6 @@ export default function App() {
                       </div>
                       <div className="text-[9px] text-slate-400">{ord.pips}</div>
                     </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1.5">
-                <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider">Learning Log</div>
-                {(state.logs || []).map((entry, idx) => (
-                  <div key={idx} className="text-[10px] text-slate-300 bg-[#101A2F] px-2.5 py-1.5 rounded border border-[#1A2742]">
-                    {entry}
                   </div>
                 ))}
               </div>
@@ -1221,3 +1309,5 @@ export default function App() {
     </div>
   );
 }
+
+```
