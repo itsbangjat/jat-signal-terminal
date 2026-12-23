@@ -233,24 +233,34 @@ export default function App() {
 
   const prevPriceRef = useRef(price);
   const spec = ASSETS[asset];
+  const hasLoadedDbRef = useRef(false);
 
   useEffect(() => {
     setMounted(true);
-    try {
-      const saved = localStorage.getItem('jat_signal_terminal_v3');
-      if (saved) setState(JSON.parse(saved));
-    } catch {
-      // ignore storage errors
-    }
+    fetch('/api/state')
+      .then((res) => res.json())
+      .then((json) => {
+        if (json?.data) {
+          setState(json.data);
+        }
+      })
+      .catch(() => {
+        // ignore network errors on first load
+      })
+      .finally(() => {
+        hasLoadedDbRef.current = true;
+      });
   }, []);
 
   useEffect(() => {
-    if (!mounted) return;
-    try {
-      localStorage.setItem('jat_signal_terminal_v3', JSON.stringify(state));
-    } catch {
-      // ignore storage errors
-    }
+    if (!mounted || !hasLoadedDbRef.current) return;
+    fetch('/api/state', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(state),
+    }).catch(() => {
+      // ignore save errors
+    });
   }, [state, mounted]);
 
   useEffect(() => {
