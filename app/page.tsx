@@ -1,7 +1,5 @@
 'use client';
-   // @ts-nocheck
-
-   import React, { useState, useEffect, useMemo, useRef } from 'react';
+// @ts-nocheck
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
