@@ -1,4 +1,3 @@
-```react
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -140,7 +139,7 @@ function generateCandles(assetKey, count = 28) {
     const high = Number((Math.max(open, close) + Math.random() * spec.step * 1.1).toFixed(spec.dec));
     const low = Number((Math.min(open, close) - Math.random() * spec.step * 1.1).toFixed(spec.dec));
     const volume = Math.round(80 + Math.abs(move / Math.max(0.0001, spec.step)) * 260 + Math.random() * 140);
-    out.push({ time: `-${i}`, open, high, low, close, volume });
+    out.push({ time: '-' + i, open, high, low, close, volume });
     cur = close;
   }
   return enrichIndicators(out);
@@ -423,7 +422,6 @@ export default function App() {
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted, timeframe, asset, risk, price, autoLearn]);
-  }, [mounted, timeframe, asset, risk, price]);
 
   useEffect(() => {
     if (!mounted) return;
@@ -553,6 +551,26 @@ export default function App() {
     const trend = last.ema9 > last.ema21 ? 'UPTREND' : last.ema9 < last.ema21 ? 'DOWNTREND' : 'RANGE';
     return { rsi, volumeAvg, lastVolume: last.volume || 0, maxVolume, momentum, trend };
   }, [candles]);
+
+  const matrix = useMemo(() => {
+    const mult = risk === 'LOW' ? 0.7 : risk === 'HIGH' ? 1.5 : risk === 'SCALPER' ? 0.5 : 1.0;
+    const isBuy = signalStatus !== 'SELL';
+    const d = spec.step * 2.2 * mult;
+    return {
+      goldenEntry: Number((bidPrice + (isBuy ? -d * 0.25 : d * 0.25)).toFixed(spec.dec)),
+      normalEntry: bidPrice,
+      tp1: Number((bidPrice + (isBuy ? d * 1.1 : -d * 1.1)).toFixed(spec.dec)),
+      tp2: Number((bidPrice + (isBuy ? d * 2.0 : -d * 2.0)).toFixed(spec.dec)),
+      tp3: Number((bidPrice + (isBuy ? d * 3.1 : -d * 3.1)).toFixed(spec.dec)),
+      smartSL: Number((bidPrice + (isBuy ? -d * 0.95 : d * 0.95)).toFixed(spec.dec)),
+    };
+  }, [bidPrice, risk, signalStatus, spec.dec, spec.step]);
+
+  const fmtTime = (s) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
   };
 
@@ -1194,5 +1212,3 @@ export default function App() {
     </div>
   );
 }
-
-```
