@@ -81,6 +81,32 @@ const TF_SECONDS = {
   '4H': 14400,
 };
 
+const TV_SYMBOLS = {
+  'BTC/USD': 'BINANCE:BTCUSDT',
+  'XAU/USD': 'OANDA:XAUUSD',
+  'WTI/OIL': 'TVC:USOIL',
+};
+
+const TV_INTERVALS = {
+  '1M': '1',
+  '5M': '5',
+  '15M': '15',
+  '1H': '60',
+  '4H': '240',
+};
+
+function isMarketOpen(assetKey) {
+  if (assetKey === 'BTC/USD') return true;
+  const now = new Date();
+  const day = now.getUTCDay(); // 0 = Sun, 6 = Sat
+  const hour = now.getUTCHours();
+  // Traditional commodities close Friday 22:00 UTC until Sunday 22:00 UTC
+  if (day === 6) return false;
+  if (day === 5 && hour >= 22) return false;
+  if (day === 0 && hour < 22) return false;
+  return true;
+}
+
 const TIMEFRAMES = ['1M', '5M', '15M', '1H', '4H'];
 const RISKS = ['LOW', 'MID', 'HIGH', 'SCALPER'];
 
@@ -234,7 +260,6 @@ export default function App() {
   const [confidence, setConfidence] = useState(93.4);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [activeAlert, setActiveAlert] = useState(null);
-  const [signalPopup, setSignalPopup] = useState(null);
 
   const [state, setState] = useState(() => createInitialState());
 
@@ -325,23 +350,6 @@ export default function App() {
 
       setSignalStatus(nextStatus);
       setConfidence(Number((85 + Math.random() * 12).toFixed(1)));
-
-      if (!isWait) {
-        const nextConf = Number((85 + Math.random() * 12).toFixed(1));
-        setConfidence(nextConf);
-        const pop = {
-          id: Date.now(),
-          asset,
-          tf: timeframe,
-          type: nextStatus,
-          price: entry.toFixed(spec.dec),
-          confidence: nextConf,
-        };
-        setSignalPopup(pop);
-        setTimeout(() => {
-          setSignalPopup((curr) => (curr && curr.id === pop.id ? null : curr));
-        }, 5000);
-      }
 
       setState((prev) => {
         const curAsset = prev.assets[asset] || {
@@ -574,16 +582,10 @@ export default function App() {
     return h > 0 ? `${pad(h)}:${pad(m)}:${pad(sec)}` : `${pad(m)}:${pad(sec)}`;
   };
 
-  // Pure SVG Candlestick geometry
-  const chartMinMax = useMemo(() => {
-    const highs = candles.map((c) => Math.max(c.high, showBB ? c.bbUpper || c.high : c.high));
-    const lows = candles.map((c) => Math.min(c.low, showBB ? c.bbLower || c.low : c.low));
-    const min = Math.min(...lows, matrix.smartSL);
-    const max = Math.max(...highs, matrix.tp1);
-    return { min, max, span: Math.max(0.0001, max - min) };
-  }, [candles, showBB, matrix.smartSL, matrix.tp1]);
-
-  const yPos = (val) => 18 + (1 - (val - chartMinMax.min) / chartMinMax.span) * 164;
+  const marketOpen = isMarketOpen(asset);
+  const tvWidgetUrl = `https://s.tradingview.com/widgetembed/?frameElementId=tradingview_jat&symbol=${encodeURIComponent(
+    TV_SYMBOLS[asset] || 'BINANCE:BTCUSDT'
+  )}&interval=${TV_INTERVALS[timeframe] || '15'}&hidesidetoolbar=1&hidetoptoolbar=1&hidelegend=1&symboledit=0&saveimage=0&toolbarbg=060b14&studies=[]&theme=dark&style=1&timezone=Etc%2FUTC&withdateranges=0&hideideas=1&hidevolume=1&locale=en`;
 
   if (!mounted) {
     return (
@@ -612,36 +614,6 @@ export default function App() {
           </div>
         )}
 
-        {/* New BUY / SELL Signal Popup Alert */}
-        {signalPopup && (
-          <div
-            className={`mx-3 mt-2 px-3 py-2.5 rounded-xl border flex items-center justify-between shadow-lg ${
-              signalPopup.type === 'BUY'
-                ? 'bg-[#00E5A0]/15 border-[#00E5A0]/60 text-[#00E5A0]'
-                : 'bg-[#FF4D6D]/15 border-[#FF4D6D]/60 text-[#FF4D6D]'
-            }`}
-          >
-            <div className="flex items-center gap-2.5 font-mono">
-              {signalPopup.type === 'BUY' ? (
-                <TrendingUp className="w-5 h-5 shrink-0" />
-              ) : (
-                <TrendingDown className="w-5 h-5 shrink-0" />
-              )}
-              <div>
-                <div className="text-xs font-extrabold tracking-wide">
-                  NEW {signalPopup.type} SIGNAL · {signalPopup.asset}
-                </div>
-                <div className="text-[10px] text-slate-200">
-                  {signalPopup.tf} · @ {signalPopup.price} · CONF {signalPopup.confidence}%
-                </div>
-              </div>
-            </div>
-            <button onClick={() => setSignalPopup(null)} className="text-slate-300 hover:text-white">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
-
         {/* Header */}
         <header className="px-4 py-2.5 bg-[#0C1424] border-b border-[#1A2742] flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -655,10 +627,15 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
-            <div className="text-[10px] font-mono text-[#38BDF8] bg-[#38BDF8]/10 border border-[#38BDF8]/30 px-2 py-0.5 rounded flex items-center gap-1">
-              <Clock className="w-3 h-3" />
-              {fmtTime(secondsLeft)}
-            </div>
+            <span
+              className={`text-[9px] px-2 py-0.5 rounded font-mono font-bold border ${
+                marketOpen
+                  ? 'bg-[#00E5A0]/15 text-[#00E5A0] border-[#00E5A0]/40'
+                  : 'bg-[#FF4D6D]/15 text-[#FF4D6D] border-[#FF4D6D]/40'
+              }`}
+            >
+              {marketOpen ? 'MARKET OPEN' : 'MARKET CLOSED'}
+            </span>
             <span
               className={`text-[9px] px-1.5 py-0.5 rounded font-mono font-bold flex items-center gap-1 border ${
                 wsStatus === 'LIVE WS'
@@ -834,148 +811,64 @@ export default function App() {
 
           {activeTab === 'chart' && (
             <div className="space-y-3">
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {[
-                      { label: 'EMA 9', active: showEma9, toggle: () => setShowEma9((v) => !v) },
-                      { label: 'EMA 21', active: showEma21, toggle: () => setShowEma21((v) => !v) },
-                      { label: 'BB', active: showBB, toggle: () => setShowBB((v) => !v) },
-                      { label: 'VOL', active: showVolume, toggle: () => setShowVolume((v) => !v) },
-                      { label: 'LEVELS', active: showLevels, toggle: () => setShowLevels((v) => !v) },
-                    ].map((btn) => (
-                      <button
-                        key={btn.label}
-                        onClick={btn.toggle}
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                          btn.active
-                            ? 'bg-[#38BDF8]/20 text-[#38BDF8] border-[#38BDF8]/50'
-                            : 'bg-[#101A2F] text-slate-500 border-[#1A2742]'
-                        }`}
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
+              <div className="p-2.5 rounded-2xl bg-[#0C1424]/90 border border-[#1A2742] shadow-lg space-y-2">
+                <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#00E5A0] animate-pulse" />
+                    <span className="text-[10px] font-mono font-bold text-slate-200 tracking-wide">
+                      {asset} · {timeframe}
+                    </span>
                   </div>
-                  <span className="text-[9px] font-mono text-[#38BDF8] font-bold">
-                    CANDLE {fmtTime(secondsLeft)}
+                  <span className="text-[9px] font-mono text-[#38BDF8] font-bold bg-[#38BDF8]/10 border border-[#38BDF8]/25 px-2 py-0.5 rounded-full">
+                    CLOSE {fmtTime(secondsLeft)}
                   </span>
                 </div>
-
-                {/* Responsive Pure SVG Candlestick + Volume Chart */}
-                <svg viewBox="0 0 360 220" className="w-full h-60 bg-[#070D19] rounded-lg border border-[#1A2742]">
-                  {showLevels && (
-                    <>
-                      <line x1="0" x2="360" y1={yPos(matrix.tp1)} y2={yPos(matrix.tp1)} stroke="#00E5A0" strokeDasharray="3 3" strokeWidth="1" />
-                      <line x1="0" x2="360" y1={yPos(matrix.goldenEntry)} y2={yPos(matrix.goldenEntry)} stroke="#F5B731" strokeDasharray="3 3" strokeWidth="1" />
-                      <line x1="0" x2="360" y1={yPos(matrix.smartSL)} y2={yPos(matrix.smartSL)} stroke="#FF4D6D" strokeDasharray="3 3" strokeWidth="1" />
-                    </>
-                  )}
-                  <line x1="0" x2="360" y1={yPos(bidPrice)} y2={yPos(bidPrice)} stroke="#38BDF8" strokeDasharray="2 2" strokeWidth="0.9" opacity="0.7" />
-
-                  {showBB && candles.length > 1 && (
-                    <>
-                      <polyline
-                        fill="none"
-                        stroke="#64748b"
-                        strokeWidth="1"
-                        strokeDasharray="2 2"
-                        points={candles.map((c, i) => `${12 + i * (336 / Math.max(1, candles.length - 1))},${yPos(c.bbUpper)}`).join(' ')}
-                      />
-                      <polyline
-                        fill="none"
-                        stroke="#64748b"
-                        strokeWidth="1"
-                        strokeDasharray="2 2"
-                        points={candles.map((c, i) => `${12 + i * (336 / Math.max(1, candles.length - 1))},${yPos(c.bbLower)}`).join(' ')}
-                      />
-                    </>
-                  )}
-
-                  {showVolume && candles.map((c, i) => {
-                    const x = 12 + i * (336 / Math.max(1, candles.length - 1));
-                    const vH = Math.max(2, ((c.volume || 1) / chartStats.maxVolume) * 28);
-                    return (
-                      <rect
-                        key={`v-${i}`}
-                        x={x - 3}
-                        y={216 - vH}
-                        width="6"
-                        height={vH}
-                        fill={c.isUp ? '#00E5A0' : '#FF4D6D'}
-                        opacity="0.32"
-                        rx="0.5"
-                      />
-                    );
-                  })}
-
-                  {candles.map((c, i) => {
-                    const x = 12 + i * (336 / Math.max(1, candles.length - 1));
-                    const color = c.isUp ? '#00E5A0' : '#FF4D6D';
-                    const top = yPos(Math.max(c.open, c.close));
-                    const bot = yPos(Math.min(c.open, c.close));
-                    return (
-                      <g key={i}>
-                        <line x1={x} x2={x} y1={yPos(c.high)} y2={yPos(c.low)} stroke={color} strokeWidth="1.2" />
-                        <rect x={x - 3} y={top} width="6" height={Math.max(2, bot - top)} fill={color} rx="0.5" />
-                      </g>
-                    );
-                  })}
-
-                  {showEma9 && candles.length > 1 && (
-                    <polyline
-                      fill="none"
-                      stroke="#38BDF8"
-                      strokeWidth="1.4"
-                      points={candles.map((c, i) => `${12 + i * (336 / Math.max(1, candles.length - 1))},${yPos(c.ema9)}`).join(' ')}
-                    />
-                  )}
-                  {showEma21 && candles.length > 1 && (
-                    <polyline
-                      fill="none"
-                      stroke="#F5B731"
-                      strokeWidth="1.4"
-                      points={candles.map((c, i) => `${12 + i * (336 / Math.max(1, candles.length - 1))},${yPos(c.ema21)}`).join(' ')}
-                    />
-                  )}
-                </svg>
+                <div className="w-full h-[300px] rounded-xl overflow-hidden border border-[#1A2742]/80 bg-[#060B14]">
+                  <iframe
+                    key={`${asset}-${timeframe}`}
+                    title={`TradingView ${asset} ${timeframe}`}
+                    src={tvWidgetUrl}
+                    className="w-full h-full border-0"
+                    scrolling="no"
+                  />
+                </div>
               </div>
 
               {/* Current State Telemetry Grid */}
               <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
-                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">TREND (EMA 9/21)</div>
-                  <div className={`font-bold mt-0.5 ${chartStats.trend === 'UPTREND' ? 'text-[#00E5A0]' : chartStats.trend === 'DOWNTREND' ? 'text-[#FF4D6D]' : 'text-[#F5B731]'}`}>
+                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
+                  <div className="text-[9px] text-slate-500 tracking-wider">TREND (EMA 9/21)</div>
+                  <div className={`font-bold mt-1 ${chartStats.trend === 'UPTREND' ? 'text-[#00E5A0]' : chartStats.trend === 'DOWNTREND' ? 'text-[#FF4D6D]' : 'text-[#F5B731]'}`}>
                     {chartStats.trend}
                   </div>
                 </div>
-                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">MOMENTUM · RSI(14)</div>
-                  <div className="font-bold text-[#38BDF8] mt-0.5">{chartStats.rsi} · {chartStats.momentum}</div>
+                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
+                  <div className="text-[9px] text-slate-500 tracking-wider">MOMENTUM · RSI(14)</div>
+                  <div className="font-bold text-[#38BDF8] mt-1">{chartStats.rsi} · {chartStats.momentum}</div>
                 </div>
-                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">VOLUME (LAST / AVG)</div>
-                  <div className="font-bold text-slate-200 mt-0.5">{chartStats.lastVolume} / {chartStats.volumeAvg}</div>
+                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
+                  <div className="text-[9px] text-slate-500 tracking-wider">VOLUME (LAST / AVG)</div>
+                  <div className="font-bold text-slate-200 mt-1">{chartStats.lastVolume} / {chartStats.volumeAvg}</div>
                 </div>
-                <div className="p-2.5 rounded-lg bg-[#0C1424] border border-[#1A2742]">
-                  <div className="text-[9px] text-slate-500">ATR / SPREAD</div>
-                  <div className="font-bold text-slate-200 mt-0.5">{atrVal} · {spreadPoints} pts</div>
+                <div className="p-3 rounded-xl bg-[#0C1424]/90 border border-[#1A2742]">
+                  <div className="text-[9px] text-slate-500 tracking-wider">ATR / SPREAD</div>
+                  <div className="font-bold text-slate-200 mt-1">{atrVal} · {spreadPoints} pts</div>
                 </div>
               </div>
 
               {/* Pattern Reading (moved from Terminal tab) */}
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1">
-                <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider flex items-center gap-1">
+              <div className="p-3.5 rounded-2xl bg-[#0C1424]/90 border border-[#1A2742] space-y-1.5">
+                <div className="text-[10px] font-bold text-[#38BDF8] uppercase tracking-wider flex items-center gap-1.5">
                   <Flame className="w-3.5 h-3.5" /> Pattern Reading
                 </div>
-                <p className="text-[11px] font-mono text-slate-300">
+                <p className="text-[11px] font-mono text-slate-300 leading-relaxed">
                   Live candle structure shows <span className="text-[#F5B731] font-bold">{patternName}</span> on {asset} {timeframe} with {chartStats.trend.toLowerCase()} bias.
                 </p>
               </div>
 
               {/* AI Chart Summary */}
-              <div className="p-3 rounded-xl bg-[#0C1424] border border-[#1A2742] space-y-1">
-                <div className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1">
+              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-[#0E182B] to-[#0C1424] border border-[#1A2742] space-y-1.5">
+                <div className="text-[10px] font-bold text-[#00E5A0] uppercase tracking-wider flex items-center gap-1.5">
                   <Brain className="w-3.5 h-3.5" /> AI Chart Summary
                 </div>
                 <p className="text-[11px] font-mono text-slate-300 leading-relaxed">
