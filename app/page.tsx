@@ -116,11 +116,11 @@ function getMarketStatus(assetKey) {
   const m = Math.floor((diffMs % 3600000) / 60000);
   const remain =
     d > 0
-      ? `${d}d ${h}h ${m}m`
+      ? d + 'd ' + h + 'h ' + m + 'm'
       : h > 0
-      ? `${h}h ${m}m`
-      : `${m}m`;
-  return { open: false, label: `CLOSED · ${remain}` };
+      ? h + 'h ' + m + 'm'
+      : m + 'm';
+  return { open: false, label: 'CLOSED · ' + remain };
 }
 
 function formatTvPrice(val, dec = 2) {
